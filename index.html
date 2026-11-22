@@ -229,6 +229,14 @@ label{font-size:13px; color:var(--fg-dim); display:block; margin-bottom:5px; fon
 .mesa-head-name{font-family:'Space Grotesk',sans-serif; font-weight:700; font-size:17px}
 .mesa-guests-field{display:flex; align-items:center; gap:7px; font-size:12.5px; color:var(--fg-dim); margin:0}
 .mesa-guests-field input{width:64px; padding:6px 8px}
+.cart-line-note{font-size:12px; color:var(--muted); font-style:italic; margin-top:-2px}
+.cart-note-btn{background:transparent; border:none; color:var(--muted); padding:4px}
+.ticket-item-note{font-size:11.5px; color:var(--muted); font-style:italic; margin:-3px 0 4px}
+.tip-label{font-size:12.5px; color:var(--fg-dim); margin-bottom:8px; font-weight:600}
+.tip-methods{margin-bottom:10px}
+.tip-custom-row{display:flex; align-items:center; gap:8px; margin:-2px 0 12px; font-size:13px; color:var(--fg-dim)}
+.tip-custom-row input{width:100px}
+.tip-amount-line{font-size:13px; color:var(--fg-dim); margin:-6px 0 14px; text-align:right}
 </style>
 </head>
 <body>
@@ -460,7 +468,7 @@ var firebaseConfig = {
     var mesaId = (state.activeTab==='mesas' && state.activeMesa) ? state.activeMesa : null;
     var items = mesaId ? (activeMesaObj() ? activeMesaObj().items : []) : state.cart;
     if(!items.length) return;
-    state.modal = {type:'checkout', payment:'', mesaId: mesaId};
+    state.modal = {type:'checkout', payment:'', mesaId: mesaId, tip:{kind:'none', value:0}};
     render();
   }
   function selectPayment(method){ if(state.modal) { state.modal.payment = method; render(); } }
@@ -471,17 +479,34 @@ var firebaseConfig = {
     }
     return cartSubtotal();
   }
+  function setTipNone(){ if(!state.modal) return; state.modal.tip = {kind:'none', value:0}; render(); }
+  function setTipPct10(){ if(!state.modal) return; state.modal.tip = {kind:'pct', value:10}; render(); }
+  function setTipCustomPct(){ if(!state.modal) return; state.modal.tip = {kind:'pct', value:''}; render(); setTimeout(function(){ var i=$id('tip-custom-input'); if(i) i.focus(); }, 0); }
+  function setTipCustomAmount(){ if(!state.modal) return; state.modal.tip = {kind:'amount', value:''}; render(); setTimeout(function(){ var i=$id('tip-custom-input'); if(i) i.focus(); }, 0); }
+  function setTipCustomValue(val){ if(!state.modal || !state.modal.tip) return; state.modal.tip.value = val; }
+  function tipAmountValue(){
+    if(!state.modal || !state.modal.tip || state.modal.tip.kind==='none') return 0;
+    var base = modalTotal();
+    var v = Number(state.modal.tip.value)||0;
+    if(state.modal.tip.kind==='pct') return Math.round(base*v/100);
+    if(state.modal.tip.kind==='amount') return Math.round(v);
+    return 0;
+  }
+  function grandTotal(){ return modalTotal() + tipAmountValue(); }
+  function $id(id){ return document.getElementById(id); }
 
   async function confirmOrder(){
     if(!state.modal || !state.modal.payment || !state.db) return;
     var mesaObj = state.modal.mesaId ? state.mesas.find(function(x){ return x.id===state.modal.mesaId; }) : null;
     var sourceItems = mesaObj ? mesaObj.items : state.cart;
-    var items = sourceItems.map(function(l){ return {name:l.name, price:l.price, qty:l.qty}; });
-    var total = items.reduce(function(s,l){ return s+l.price*l.qty; }, 0);
+    var items = sourceItems.map(function(l){ var it = {name:l.name, price:l.price, qty:l.qty}; if(l.note) it.note = l.note; return it; });
+    var subtotal = items.reduce(function(s,l){ return s+l.price*l.qty; }, 0);
+    var tip = mesaObj ? tipAmountValue() : 0;
+    var total = subtotal + tip;
     var todayCount = state.orders.filter(function(o){ return dateStrOf(o.createdAt)===todayStr(); }).length;
     var number = todayCount + 1;
     var order = {
-      number: number, items: items, subtotal: total, total: total,
+      number: number, items: items, subtotal: subtotal, tip: tip, total: total,
       payment: state.modal.payment, status:'completado',
       createdAt: new Date().toISOString(),
       createdBy: state.currentUser ? state.currentUser.name : ''
@@ -528,6 +553,15 @@ var firebaseConfig = {
   function mesaRemove(pid){ var m=activeMesaObj(); if(!m) return; m.items = m.items.filter(function(x){ return x.id!==pid; }); render(); persistMesa(m.id,{items:m.items}); }
   function liberarMesa(){ var m=activeMesaObj(); if(!m || m.items.length) return; m.occupied=false; m.guests=null; state.activeMesa=null; render(); persistMesa(m.id,{occupied:false, guests:null}); }
   function setMesaGuests(val){ var m=activeMesaObj(); if(!m) return; var n = val===''? null : Number(val); m.guests = n; persistMesa(m.id,{guests:n}); }
+  function mesaLineNote(pid){
+    var m = activeMesaObj(); if(!m) return;
+    var l = m.items.find(function(x){ return x.id===pid; }); if(!l) return;
+    var val = window.prompt('Comentario para "'+l.name+'":', l.note||'');
+    if(val===null) return;
+    l.note = val.trim();
+    render();
+    persistMesa(m.id, {items:m.items});
+  }
   function closeTicket(){ state.ticket=null; render(); }
   function closeModal(){ state.modal=null; state.modalError=''; render(); }
 
@@ -733,6 +767,7 @@ var firebaseConfig = {
   function renderCartContent(items, opts){
     opts = opts || {};
     var inc = opts.inc || 'cartInc', dec = opts.dec || 'cartDec', rem = opts.remove || 'cartRemove', title = opts.title || 'Pedido actual';
+    var noteAction = opts.note || null;
     var count = items.reduce(function(s,l){ return s+l.qty; }, 0);
     var total = items.reduce(function(s,l){ return s+l.price*l.qty; }, 0);
     var h = '<div class="cart-header"><h2>'+title+'</h2><span class="cart-count">'+count+' ítem'+(count===1?'':'s')+'</span></div>';
@@ -743,11 +778,14 @@ var firebaseConfig = {
       items.forEach(function(l){
         h += '<div class="cart-line">'+
           '<div class="cart-line-top"><span class="cart-line-name">'+escapeHtml(l.name)+'</span><span class="cart-line-total tnum">'+fmtCLP(l.price*l.qty)+'</span></div>'+
+          (l.note ? '<div class="cart-line-note">'+escapeHtml(l.note)+'</div>' : '')+
           '<div class="cart-line-bottom"><div class="qty-stepper">'+
             '<button data-action="'+dec+'" data-id="'+l.id+'">'+icon('minus','icon-sm')+'</button>'+
             '<span class="qty-val tnum">'+l.qty+'</span>'+
             '<button data-action="'+inc+'" data-id="'+l.id+'">'+icon('plus','icon-sm')+'</button>'+
-          '</div><button class="cart-remove" data-action="'+rem+'" data-id="'+l.id+'">'+icon('x','icon-sm')+'</button></div>'+
+          '</div><div style="display:flex">'+
+          (noteAction ? '<button class="cart-note-btn" data-action="'+noteAction+'" data-id="'+l.id+'" aria-label="Comentario">'+icon('pencil','icon-sm')+'</button>' : '')+
+          '<button class="cart-remove" data-action="'+rem+'" data-id="'+l.id+'">'+icon('x','icon-sm')+'</button></div></div>'+
         '</div>';
       });
       h += '</div>';
@@ -791,7 +829,7 @@ var firebaseConfig = {
         (!m.items.length ? '<button class="btn btn-ghost" data-action="liberarMesa">Liberar mesa</button>' : '')+
         '</div>';
 
-      var cartHtml = renderCartContent(m.items, {inc:'mesaInc', dec:'mesaDec', remove:'mesaRemove', title: escapeHtml(m.name)});
+      var cartHtml = renderCartContent(m.items, {inc:'mesaInc', dec:'mesaDec', remove:'mesaRemove', note:'mesaLineNote', title: escapeHtml(m.name)});
       var out = header + '<div class="mostrador-grid"><div>'+chips+grid+'</div>';
       out += '<div class="cart-panel">'+cartHtml+'</div></div>';
 
@@ -946,10 +984,29 @@ var firebaseConfig = {
     var m = state.modal;
     var body = '';
     if(m.type==='checkout'){
+      var isMesaCheckout = !!m.mesaId;
+      var tip = m.tip || {kind:'none', value:0};
       body = '<h2>Cobrar pedido</h2>'+
-        '<div class="checkout-total"><span class="amount tnum">'+fmtCLP(modalTotal())+'</span><span class="label">Total a cobrar</span></div>'+
-        (state.modalError ? '<div class="modal-error">'+escapeHtml(state.modalError)+'</div>' : '')+
-        '<div class="pay-methods">'+
+        '<div class="checkout-total"><span class="amount tnum">'+fmtCLP(isMesaCheckout?grandTotal():modalTotal())+'</span><span class="label">Total a cobrar'+(isMesaCheckout && tipAmountValue()>0 ? ' (incluye propina '+fmtCLP(tipAmountValue())+')' : '')+'</span></div>'+
+        (state.modalError ? '<div class="modal-error">'+escapeHtml(state.modalError)+'</div>' : '');
+      if(isMesaCheckout){
+        body += '<div class="tip-label">Propina (opcional)</div>'+
+          '<div class="pay-methods tip-methods">'+
+            '<button type="button" class="btn btn-secondary pay-btn'+(tip.kind==='none'?' selected':'')+'" data-action="setTipNone">Sin propina</button>'+
+            '<button type="button" class="btn btn-secondary pay-btn'+(tip.kind==='pct'&&Number(tip.value)===10?' selected':'')+'" data-action="setTipPct10">10%</button>'+
+            '<button type="button" class="btn btn-secondary pay-btn'+((tip.kind==='pct'&&Number(tip.value)!==10)?' selected':'')+'" data-action="setTipCustomPct">Otro %</button>'+
+            '<button type="button" class="btn btn-secondary pay-btn'+(tip.kind==='amount'?' selected':'')+'" data-action="setTipCustomAmount">Monto</button>'+
+          '</div>';
+        if((tip.kind==='pct'&&Number(tip.value)!==10) || tip.kind==='amount'){
+          body += '<div class="tip-custom-row">'+
+            (tip.kind==='amount' ? '$' : '')+
+            '<input id="tip-custom-input" type="number" min="0" inputmode="numeric" value="'+escapeHtml(tip.value)+'" placeholder="0">'+
+            (tip.kind==='pct' ? '%' : '')+
+          '</div>';
+        }
+        if(tipAmountValue()>0){ body += '<div class="tip-amount-line">Propina: '+fmtCLP(tipAmountValue())+'</div>'; }
+      }
+      body += '<div class="pay-methods">'+
           payBtn('efectivo','Efectivo')+payBtn('tarjeta','Tarjeta')+payBtn('transferencia','Transferencia')+
         '</div>'+
         '<div class="modal-actions"><button class="btn btn-secondary" data-action="closeModal">Cancelar</button>'+
@@ -1004,12 +1061,14 @@ var firebaseConfig = {
   function renderTicket(){
     var o = state.ticket;
     var itemsHtml = (o.items||[]).map(function(it){
-      return '<div class="ticket-item-row"><span class="ti-name">'+it.qty+'× '+escapeHtml(it.name)+'</span><span class="tnum">'+fmtCLP(it.price*it.qty)+'</span></div>';
+      return '<div class="ticket-item-row"><span class="ti-name">'+it.qty+'× '+escapeHtml(it.name)+'</span><span class="tnum">'+fmtCLP(it.price*it.qty)+'</span></div>'+
+        (it.note ? '<div class="ticket-item-note">'+escapeHtml(it.note)+'</div>' : '');
     }).join('');
+    var tipRow = o.tip ? '<div class="ticket-item-row"><span class="ti-name">Propina</span><span class="tnum">'+fmtCLP(o.tip)+'</span></div>' : '';
     return '<div class="modal-backdrop"><div class="modal ticket">'+
       '<div class="ticket-head"><div class="brand-name" style="font-size:16px">'+escapeHtml(state.settings.businessName)+'</div>'+
       '<div class="tnum-badge">Pedido #'+o.number+'</div></div>'+
-      '<div class="ticket-items">'+itemsHtml+'</div>'+
+      '<div class="ticket-items">'+itemsHtml+tipRow+'</div>'+
       '<div class="ticket-foot"><span>Total</span><span class="amount tnum">'+fmtCLP(o.total)+'</span></div>'+
       '<div class="ticket-meta">'+(o.mesa?escapeHtml(o.mesa)+(o.guests?' · '+o.guests+' comensales':'')+' · ':'')+paymentLabel(o.payment)+' · '+fmtDateHuman(o.createdAt)+'</div>'+
       '<button class="btn btn-primary btn-block" data-action="closeTicket">Nuevo pedido</button>'+
@@ -1058,12 +1117,18 @@ var firebaseConfig = {
       case 'mesaDec': mesaDec(id); break;
       case 'mesaRemove': mesaRemove(id); break;
       case 'liberarMesa': liberarMesa(); break;
+      case 'mesaLineNote': mesaLineNote(id); break;
+      case 'setTipNone': setTipNone(); break;
+      case 'setTipPct10': setTipPct10(); break;
+      case 'setTipCustomPct': setTipCustomPct(); break;
+      case 'setTipCustomAmount': setTipCustomAmount(); break;
     }
   });
 
   document.addEventListener('change', function(e){
     if(e.target.id==='ventas-date'){ state.ventasDate = e.target.value; render(); }
     else if(e.target.id==='mesa-guests'){ setMesaGuests(e.target.value); }
+    else if(e.target.id==='tip-custom-input'){ setTipCustomValue(e.target.value); render(); }
   });
 
   // Let the PIN screen be typed with the keyboard (laptop number row or numpad),
