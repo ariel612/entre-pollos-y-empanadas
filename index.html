@@ -906,6 +906,17 @@ var firebaseConfig = {
     if(e.target.id==='ventas-date'){ state.ventasDate = e.target.value; render(); }
   });
 
+  // Let the PIN screen be typed with the keyboard (laptop number row or numpad),
+  // not just tapped on screen.
+  document.addEventListener('keydown', function(e){
+    if(state.currentUser) return;
+    if(e.target && (e.target.tagName==='INPUT' || e.target.tagName==='SELECT' || e.target.tagName==='TEXTAREA')) return;
+    var key = e.key;
+    if(/^[0-9]$/.test(key)){ e.preventDefault(); pinKey(key); }
+    else if(key==='Backspace'){ e.preventDefault(); pinKey('back'); }
+    else if(key==='Escape' || key==='Delete'){ e.preventDefault(); pinKey('clear'); }
+  });
+
   document.addEventListener('submit', function(e){
     if(e.target.id==='product-form'){ e.preventDefault(); saveProduct(e.target); }
     else if(e.target.id==='user-form'){ e.preventDefault(); saveUser(e.target); }
