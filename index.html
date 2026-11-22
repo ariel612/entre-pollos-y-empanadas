@@ -835,7 +835,7 @@ var firebaseConfig = {
         '<div class="modal-actions"><button type="button" class="btn btn-secondary" data-action="closeModal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar</button></div>'+
         '</form>';
     }
-    return '<div class="modal-backdrop" data-action="backdropClose"><div class="modal" onclick="event.stopPropagation()">'+body+'</div></div>';
+    return '<div class="modal-backdrop" data-action="backdropClose"><div class="modal">'+body+'</div></div>';
   }
   function payBtn(val,label){
     return '<button type="button" class="btn btn-secondary pay-btn'+(state.modal.payment===val?' selected':'')+'" data-action="selectPayment" data-method="'+val+'">'+escapeHtml(label)+'</button>';
@@ -846,7 +846,7 @@ var firebaseConfig = {
     var actions = c.action
       ? '<button class="btn btn-secondary" data-action="closeConfirm">Cancelar</button><button class="btn btn-danger" data-action="runConfirm">Eliminar</button>'
       : '<button class="btn btn-primary btn-block" data-action="closeConfirm">Entendido</button>';
-    return '<div class="modal-backdrop" data-action="backdropCloseConfirm"><div class="modal" style="max-width:360px" onclick="event.stopPropagation()">'+
+    return '<div class="modal-backdrop" data-action="backdropCloseConfirm"><div class="modal" style="max-width:360px">'+
       '<p class="confirm-text">'+escapeHtml(c.text)+'</p><div class="modal-actions">'+actions+'</div></div></div>';
   }
 
@@ -885,7 +885,7 @@ var firebaseConfig = {
       case 'confirmOrder': confirmOrder(); break;
       case 'closeTicket': closeTicket(); break;
       case 'closeModal': closeModal(); break;
-      case 'backdropClose': closeModal(); break;
+      case 'backdropClose': if(e.target===el) closeModal(); break;
       case 'newProduct': newProduct(); break;
       case 'editProduct': editProduct(id); break;
       case 'toggleProductActive': toggleProductActive(id); break;
@@ -896,7 +896,7 @@ var firebaseConfig = {
       case 'togglePin': togglePinVisible(id); break;
       case 'confirmDeleteUser': confirmDeleteUser(id); break;
       case 'closeConfirm': closeConfirm(); break;
-      case 'backdropCloseConfirm': closeConfirm(); break;
+      case 'backdropCloseConfirm': if(e.target===el) closeConfirm(); break;
       case 'runConfirm': if(state.confirmBox && state.confirmBox.action) state.confirmBox.action(); break;
       case 'editBusiness': editBusiness(); break;
     }
