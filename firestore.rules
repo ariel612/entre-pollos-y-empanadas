@@ -1,0 +1,13 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Abierto a lectura/escritura: la app no usa Firebase Authentication,
+    // el control de acceso es el PIN dentro de la propia app (nivel
+    // "aplicación"), igual que un POS de mostrador típico. Cualquiera que
+    // tenga la URL del sitio puede usarlo; nadie que no la tenga puede
+    // llegar a estos datos sin conocer también las claves del proyecto.
+    match /{document=**} {
+      allow read, write: if true;
+    }
+  }
+}
