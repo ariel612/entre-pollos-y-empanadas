@@ -213,6 +213,22 @@ label{font-size:13px; color:var(--fg-dim); display:block; margin-bottom:5px; fon
 
 .confirm-text{font-size:14px; color:var(--fg-dim); margin-bottom:18px}
 .setup-warning{max-width:480px; margin:60px auto; background:var(--surface); border:1px solid var(--danger); border-radius:12px; padding:20px; text-align:center}
+
+/* ---------- mesas ---------- */
+.mesas-select{display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:14px; max-width:460px}
+.mesa-card{background:var(--surface); border:2px solid var(--border); border-radius:14px; padding:22px 16px; display:flex; flex-direction:column; align-items:center; gap:6px; min-height:120px; text-align:center}
+.mesa-card.free{border-color:var(--success)}
+.mesa-card.occ{border-color:var(--accent); background:rgba(226,39,45,.08)}
+.mesa-name{font-family:'Space Grotesk',sans-serif; font-size:20px; font-weight:700}
+.mesa-status{font-size:12.5px; font-weight:600; text-transform:uppercase; letter-spacing:.04em}
+.mesa-card.free .mesa-status{color:var(--success)}
+.mesa-card.occ .mesa-status{color:var(--accent)}
+.mesa-total{font-size:14px; font-weight:700; margin-top:4px}
+.mesa-head{display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:16px}
+.mesa-head-info{display:flex; align-items:center; gap:14px; flex-wrap:wrap}
+.mesa-head-name{font-family:'Space Grotesk',sans-serif; font-weight:700; font-size:17px}
+.mesa-guests-field{display:flex; align-items:center; gap:7px; font-size:12.5px; color:var(--fg-dim); margin:0}
+.mesa-guests-field input{width:64px; padding:6px 8px}
 </style>
 </head>
 <body>
@@ -259,7 +275,8 @@ var firebaseConfig = {
     chevDown:'<path d="M5 8l5 5 5-5"/>',
     chevUp:'<path d="M5 12l5-5 5 5"/>',
     eye:'<path d="M2 10s3-5.2 8-5.2 8 5.2 8 5.2-3 5.2-8 5.2-8-5.2-8-5.2z"/><circle cx="10" cy="10" r="2.1"/>',
-    eyeOff:'<path d="M2 10s3-5.2 8-5.2 8 5.2 8 5.2-3 5.2-8 5.2-8-5.2-8-5.2z"/><circle cx="10" cy="10" r="2.1"/><path d="M3.5 3.5l13 13"/>'
+    eyeOff:'<path d="M2 10s3-5.2 8-5.2 8 5.2 8 5.2-3 5.2-8 5.2-8-5.2-8-5.2z"/><circle cx="10" cy="10" r="2.1"/><path d="M3.5 3.5l13 13"/>',
+    table:'<rect x="3" y="5" width="14" height="3" rx="1"/><path d="M5 8v7M15 8v7"/>'
   };
   function icon(name, cls){ return '<svg class="icon'+(cls?' '+cls:'')+'" viewBox="0 0 20 20">'+(ICONS[name]||'')+'</svg>'; }
 
@@ -282,11 +299,14 @@ var firebaseConfig = {
     confirmBox: null,           // {text, action}
     ticket: null,
     ventasDate: todayStr(),
-    pinVisible: {}
+    pinVisible: {},
+    mesas: [], mesasLoaded:false, mesasBootstrapped:false,
+    activeMesa: null, mesaCategory:'all'
   };
 
   var TABS = [
     {id:'mostrador', label:'Mostrador', icon:'receipt', roles:['admin','cajero']},
+    {id:'mesas', label:'Mesas', icon:'table', roles:['admin','cajero']},
     {id:'productos', label:'Productos', icon:'box', roles:['admin']},
     {id:'ventas', label:'Ventas', icon:'chart', roles:['admin','cajero']},
     {id:'reportes', label:'Reportes', icon:'clipboard', roles:['admin']},
@@ -356,6 +376,23 @@ var firebaseConfig = {
       if(snap.exists){ state.settings = Object.assign({}, state.settings, snap.data()); }
       state.settingsLoaded = true; render();
     }, function(){ state.settingsLoaded = true; render(); });
+
+    unsub.mesas = db.collection('mesas').onSnapshot(function(snap){
+      state.mesas = snap.docs.map(function(d){ var m = Object.assign({id:d.id}, d.data()); if(!Array.isArray(m.items)) m.items=[]; return m; });
+      state.mesasLoaded = true; render();
+      ensureMesasBootstrap();
+    }, function(){ state.mesasLoaded = true; render(); });
+  }
+
+  function ensureMesasBootstrap(){
+    if(state.mesasBootstrapped || !state.db) return;
+    state.mesasBootstrapped = true;
+    if(state.mesas.length===0){
+      var batch = state.db.batch();
+      batch.set(state.db.collection('mesas').doc('mesa1'), {name:'Mesa 1', occupied:false, items:[], guests:null});
+      batch.set(state.db.collection('mesas').doc('mesa2'), {name:'Mesa 2', occupied:false, items:[], guests:null});
+      batch.commit().catch(function(){ state.mesasBootstrapped = false; });
+    }
   }
 
   /* ---------------- actions ---------------- */
@@ -419,13 +456,28 @@ var firebaseConfig = {
   function cartRemove(id){ state.cart = state.cart.filter(function(x){ return x.id!==id; }); render(); }
   function toggleCartSheet(){ state.cartExpanded = !state.cartExpanded; render(); }
 
-  function openCheckout(){ if(!state.cart.length) return; state.modal = {type:'checkout', payment:''}; render(); }
+  function openCheckout(){
+    var mesaId = (state.activeTab==='mesas' && state.activeMesa) ? state.activeMesa : null;
+    var items = mesaId ? (activeMesaObj() ? activeMesaObj().items : []) : state.cart;
+    if(!items.length) return;
+    state.modal = {type:'checkout', payment:'', mesaId: mesaId};
+    render();
+  }
   function selectPayment(method){ if(state.modal) { state.modal.payment = method; render(); } }
+  function modalTotal(){
+    if(state.modal && state.modal.mesaId){
+      var m = state.mesas.find(function(x){ return x.id===state.modal.mesaId; });
+      return m ? m.items.reduce(function(s,l){ return s+l.price*l.qty; }, 0) : 0;
+    }
+    return cartSubtotal();
+  }
 
   async function confirmOrder(){
     if(!state.modal || !state.modal.payment || !state.db) return;
-    var items = state.cart.map(function(l){ return {name:l.name, price:l.price, qty:l.qty}; });
-    var total = cartSubtotal();
+    var mesaObj = state.modal.mesaId ? state.mesas.find(function(x){ return x.id===state.modal.mesaId; }) : null;
+    var sourceItems = mesaObj ? mesaObj.items : state.cart;
+    var items = sourceItems.map(function(l){ return {name:l.name, price:l.price, qty:l.qty}; });
+    var total = items.reduce(function(s,l){ return s+l.price*l.qty; }, 0);
     var todayCount = state.orders.filter(function(o){ return dateStrOf(o.createdAt)===todayStr(); }).length;
     var number = todayCount + 1;
     var order = {
@@ -434,16 +486,48 @@ var firebaseConfig = {
       createdAt: new Date().toISOString(),
       createdBy: state.currentUser ? state.currentUser.name : ''
     };
+    if(mesaObj){ order.mesa = mesaObj.name; if(mesaObj.guests) order.guests = mesaObj.guests; }
     try{
       await state.db.collection('orders').add(order);
+      if(mesaObj){
+        await state.db.collection('mesas').doc(mesaObj.id).update({occupied:false, items:[], guests:null});
+        state.activeMesa = null;
+      } else {
+        state.cart = [];
+      }
       state.ticket = order;
-      state.cart = []; state.cartExpanded=false; state.modal=null;
+      state.cartExpanded=false; state.modal=null;
       render();
     }catch(e){
       state.modalError = 'No se pudo guardar el pedido. Intenta de nuevo.';
       render();
     }
   }
+
+  /* ---------------- mesas ---------------- */
+  function activeMesaObj(){ return state.mesas.find(function(x){ return x.id===state.activeMesa; }); }
+  function openMesaTable(id){ state.activeMesa = id; state.mesaCategory='all'; state.cartExpanded=false; render(); }
+  function backFromMesa(){ state.activeMesa = null; render(); }
+  function setMesaCategory(cat){ state.mesaCategory = cat; render(); }
+  function persistMesa(id, patch){ if(!state.db) return; state.db.collection('mesas').doc(id).update(patch).catch(function(){}); }
+
+  function addToMesaCart(pid){
+    var m = activeMesaObj(); if(!m) return;
+    var p = state.products.find(function(x){ return x.id===pid; });
+    if(!p || p.active===false) return;
+    var wasEmpty = !m.items.length;
+    var line = m.items.find(function(l){ return l.id===pid; });
+    if(line) line.qty += 1;
+    else m.items.push({id:p.id, name:p.name, price:Number(p.price)||0, qty:1});
+    if(wasEmpty){ m.occupied = true; m.openedAt = new Date().toISOString(); }
+    render();
+    persistMesa(m.id, wasEmpty ? {items:m.items, occupied:true, openedAt:m.openedAt} : {items:m.items});
+  }
+  function mesaInc(pid){ var m=activeMesaObj(); if(!m) return; var l=m.items.find(function(x){return x.id===pid;}); if(l){ l.qty+=1; render(); persistMesa(m.id,{items:m.items}); } }
+  function mesaDec(pid){ var m=activeMesaObj(); if(!m) return; var l=m.items.find(function(x){return x.id===pid;}); if(l){ l.qty-=1; if(l.qty<=0) m.items=m.items.filter(function(x){return x.id!==pid;}); render(); persistMesa(m.id,{items:m.items}); } }
+  function mesaRemove(pid){ var m=activeMesaObj(); if(!m) return; m.items = m.items.filter(function(x){ return x.id!==pid; }); render(); persistMesa(m.id,{items:m.items}); }
+  function liberarMesa(){ var m=activeMesaObj(); if(!m || m.items.length) return; m.occupied=false; m.guests=null; state.activeMesa=null; render(); persistMesa(m.id,{occupied:false, guests:null}); }
+  function setMesaGuests(val){ var m=activeMesaObj(); if(!m) return; var n = val===''? null : Number(val); m.guests = n; persistMesa(m.id,{guests:n}); }
   function closeTicket(){ state.ticket=null; render(); }
   function closeModal(){ state.modal=null; state.modalError=''; render(); }
 
@@ -560,6 +644,7 @@ var firebaseConfig = {
 
     html += '<main class="content">';
     if(state.activeTab==='mostrador') html += renderMostrador();
+    else if(state.activeTab==='mesas') html += renderMesas();
     else if(state.activeTab==='productos' && isAdmin()) html += renderProductos();
     else if(state.activeTab==='ventas') html += renderVentas();
     else if(state.activeTab==='reportes' && isAdmin()) html += renderReportes();
@@ -630,7 +715,7 @@ var firebaseConfig = {
       grid += '</div>';
     }
 
-    var cartHtml = renderCartContent();
+    var cartHtml = renderCartContent(state.cart);
     var out = '<div class="mostrador-grid"><div>'+chips+grid+'</div>';
     out += '<div class="cart-panel">'+cartHtml+'</div>';
     out += '</div>';
@@ -645,26 +730,92 @@ var firebaseConfig = {
     return out;
   }
 
-  function renderCartContent(){
-    var h = '<div class="cart-header"><h2>Pedido actual</h2><span class="cart-count">'+cartCount()+' ítem'+(cartCount()===1?'':'s')+'</span></div>';
-    if(!state.cart.length){
+  function renderCartContent(items, opts){
+    opts = opts || {};
+    var inc = opts.inc || 'cartInc', dec = opts.dec || 'cartDec', rem = opts.remove || 'cartRemove', title = opts.title || 'Pedido actual';
+    var count = items.reduce(function(s,l){ return s+l.qty; }, 0);
+    var total = items.reduce(function(s,l){ return s+l.price*l.qty; }, 0);
+    var h = '<div class="cart-header"><h2>'+title+'</h2><span class="cart-count">'+count+' ítem'+(count===1?'':'s')+'</span></div>';
+    if(!items.length){
       h += '<div class="cart-empty">Toca un producto para agregarlo.</div>';
     } else {
       h += '<div class="cart-items">';
-      state.cart.forEach(function(l){
+      items.forEach(function(l){
         h += '<div class="cart-line">'+
           '<div class="cart-line-top"><span class="cart-line-name">'+escapeHtml(l.name)+'</span><span class="cart-line-total tnum">'+fmtCLP(l.price*l.qty)+'</span></div>'+
           '<div class="cart-line-bottom"><div class="qty-stepper">'+
-            '<button data-action="cartDec" data-id="'+l.id+'">'+icon('minus','icon-sm')+'</button>'+
+            '<button data-action="'+dec+'" data-id="'+l.id+'">'+icon('minus','icon-sm')+'</button>'+
             '<span class="qty-val tnum">'+l.qty+'</span>'+
-            '<button data-action="cartInc" data-id="'+l.id+'">'+icon('plus','icon-sm')+'</button>'+
-          '</div><button class="cart-remove" data-action="cartRemove" data-id="'+l.id+'">'+icon('x','icon-sm')+'</button></div>'+
+            '<button data-action="'+inc+'" data-id="'+l.id+'">'+icon('plus','icon-sm')+'</button>'+
+          '</div><button class="cart-remove" data-action="'+rem+'" data-id="'+l.id+'">'+icon('x','icon-sm')+'</button></div>'+
         '</div>';
       });
       h += '</div>';
     }
-    h += '<div class="cart-totals"><div class="cart-total-row"><span>Total</span><span class="tnum">'+fmtCLP(cartSubtotal())+'</span></div></div>';
-    h += '<button class="btn btn-primary btn-block" data-action="openCheckout"'+(state.cart.length?'':' disabled')+'>Cobrar '+(state.cart.length?fmtCLP(cartSubtotal()):'')+'</button>';
+    h += '<div class="cart-totals"><div class="cart-total-row"><span>Total</span><span class="tnum">'+fmtCLP(total)+'</span></div></div>';
+    h += '<button class="btn btn-primary btn-block" data-action="openCheckout"'+(items.length?'':' disabled')+'>Cobrar '+(items.length?fmtCLP(total):'')+'</button>';
+    return h;
+  }
+
+  /* ---------------- render: mesas ---------------- */
+  function renderMesas(){
+    if(!state.mesasLoaded || !state.productsLoaded){
+      return '<div class="loading-block"><span class="spinner"></span> Cargando mesas…</div>';
+    }
+    if(state.activeMesa){
+      var m = activeMesaObj();
+      if(!m){ state.activeMesa = null; return renderMesas(); }
+      var cats = categoriesFromProducts();
+      var list = activeProducts();
+      if(state.mesaCategory!=='all') list = list.filter(function(p){ return (p.category||'Otros')===state.mesaCategory; });
+
+      var chips = '<div class="chips"><button class="chip'+(state.mesaCategory==='all'?' active':'')+'" data-action="setMesaCategory" data-cat="all">Todos</button>';
+      cats.forEach(function(c){ chips += '<button class="chip'+(state.mesaCategory===c?' active':'')+'" data-action="setMesaCategory" data-cat="'+escapeHtml(c)+'">'+escapeHtml(c)+'</button>'; });
+      chips += '</div>';
+
+      var grid;
+      if(!list.length){
+        grid = '<div class="empty-state">'+icon('box')+'<p>'+(state.products.length? 'No hay productos en esta categoría.' : 'Todavía no hay productos cargados.')+'</p></div>';
+      } else {
+        grid = '<div class="product-grid">';
+        list.forEach(function(p){
+          grid += '<button class="product-card" data-action="addToMesaCart" data-id="'+p.id+'"><span class="pname">'+escapeHtml(p.name)+'</span><span class="pprice tnum">'+fmtCLP(p.price)+'</span></button>';
+        });
+        grid += '</div>';
+      }
+
+      var header = '<div class="mesa-head">'+
+        '<button class="btn btn-secondary" data-action="backFromMesa">‹ Volver a mesas</button>'+
+        '<div class="mesa-head-info"><span class="mesa-head-name">'+escapeHtml(m.name)+'</span>'+
+        '<label class="mesa-guests-field">Comensales <input id="mesa-guests" type="number" min="0" inputmode="numeric" value="'+(m.guests!=null?m.guests:'')+'"></label></div>'+
+        (!m.items.length ? '<button class="btn btn-ghost" data-action="liberarMesa">Liberar mesa</button>' : '')+
+        '</div>';
+
+      var cartHtml = renderCartContent(m.items, {inc:'mesaInc', dec:'mesaDec', remove:'mesaRemove', title: escapeHtml(m.name)});
+      var out = header + '<div class="mostrador-grid"><div>'+chips+grid+'</div>';
+      out += '<div class="cart-panel">'+cartHtml+'</div></div>';
+
+      var count = m.items.reduce(function(s,l){ return s+l.qty; }, 0);
+      var total = m.items.reduce(function(s,l){ return s+l.price*l.qty; }, 0);
+      out += '<div class="cart-mobile">';
+      if(count>0){
+        out += '<button class="cart-bar" data-action="toggleCart">'+count+' ítem'+(count===1?'':'s')+' · '+fmtCLP(total)+' <span>'+icon(state.cartExpanded?'chevDown':'chevUp','icon-sm')+'</span></button>';
+        out += '<div class="cart-sheet"'+(state.cartExpanded?'':' hidden')+'>'+cartHtml+'</div>';
+      }
+      out += '</div>';
+      return out;
+    }
+
+    var h = '<div class="mesas-select">';
+    state.mesas.slice().sort(function(a,b){ return (a.name||'').localeCompare(b.name||''); }).forEach(function(m){
+      var total = (m.items||[]).reduce(function(s,l){ return s+l.price*l.qty; }, 0);
+      h += '<button class="mesa-card '+(m.occupied?'occ':'free')+'" data-action="openMesaTable" data-id="'+m.id+'">'+
+        '<span class="mesa-name">'+escapeHtml(m.name)+'</span>'+
+        '<span class="mesa-status">'+(m.occupied?'Ocupada':'Libre')+'</span>'+
+        (m.occupied ? '<span class="mesa-total tnum">'+fmtCLP(total)+'</span>' : '')+
+        '</button>';
+    });
+    h += '</div>';
     return h;
   }
 
@@ -796,7 +947,7 @@ var firebaseConfig = {
     var body = '';
     if(m.type==='checkout'){
       body = '<h2>Cobrar pedido</h2>'+
-        '<div class="checkout-total"><span class="amount tnum">'+fmtCLP(cartSubtotal())+'</span><span class="label">Total a cobrar</span></div>'+
+        '<div class="checkout-total"><span class="amount tnum">'+fmtCLP(modalTotal())+'</span><span class="label">Total a cobrar</span></div>'+
         (state.modalError ? '<div class="modal-error">'+escapeHtml(state.modalError)+'</div>' : '')+
         '<div class="pay-methods">'+
           payBtn('efectivo','Efectivo')+payBtn('tarjeta','Tarjeta')+payBtn('transferencia','Transferencia')+
@@ -860,7 +1011,7 @@ var firebaseConfig = {
       '<div class="tnum-badge">Pedido #'+o.number+'</div></div>'+
       '<div class="ticket-items">'+itemsHtml+'</div>'+
       '<div class="ticket-foot"><span>Total</span><span class="amount tnum">'+fmtCLP(o.total)+'</span></div>'+
-      '<div class="ticket-meta">'+paymentLabel(o.payment)+' · '+fmtDateHuman(o.createdAt)+'</div>'+
+      '<div class="ticket-meta">'+(o.mesa?escapeHtml(o.mesa)+(o.guests?' · '+o.guests+' comensales':'')+' · ':'')+paymentLabel(o.payment)+' · '+fmtDateHuman(o.createdAt)+'</div>'+
       '<button class="btn btn-primary btn-block" data-action="closeTicket">Nuevo pedido</button>'+
       '</div></div>';
   }
@@ -899,11 +1050,20 @@ var firebaseConfig = {
       case 'backdropCloseConfirm': if(e.target===el) closeConfirm(); break;
       case 'runConfirm': if(state.confirmBox && state.confirmBox.action) state.confirmBox.action(); break;
       case 'editBusiness': editBusiness(); break;
+      case 'openMesaTable': openMesaTable(id); break;
+      case 'backFromMesa': backFromMesa(); break;
+      case 'setMesaCategory': setMesaCategory(el.dataset.cat); break;
+      case 'addToMesaCart': addToMesaCart(id); break;
+      case 'mesaInc': mesaInc(id); break;
+      case 'mesaDec': mesaDec(id); break;
+      case 'mesaRemove': mesaRemove(id); break;
+      case 'liberarMesa': liberarMesa(); break;
     }
   });
 
   document.addEventListener('change', function(e){
     if(e.target.id==='ventas-date'){ state.ventasDate = e.target.value; render(); }
+    else if(e.target.id==='mesa-guests'){ setMesaGuests(e.target.value); }
   });
 
   // Let the PIN screen be typed with the keyboard (laptop number row or numpad),
