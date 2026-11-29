@@ -237,6 +237,30 @@ label{font-size:13px; color:var(--fg-dim); display:block; margin-bottom:5px; fon
 .tip-custom-row{display:flex; align-items:center; gap:8px; margin:-2px 0 12px; font-size:13px; color:var(--fg-dim)}
 .tip-custom-row input{width:100px}
 .tip-amount-line{font-size:13px; color:var(--fg-dim); margin:-6px 0 14px; text-align:right}
+
+/* ---------- delivery ---------- */
+.delivery-list{display:flex; flex-direction:column; gap:10px; max-width:640px}
+.delivery-card{background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:13px 15px; display:flex; align-items:center; justify-content:space-between; gap:12px; text-align:left}
+.delivery-card-main{min-width:0}
+.delivery-card-name{font-weight:700; font-size:14.5px}
+.delivery-card-sub{font-size:12.5px; color:var(--muted); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.delivery-card-total{font-weight:700; flex-shrink:0}
+.delivery-head{display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:16px}
+.delivery-head-info{display:flex; flex-direction:column; gap:2px; min-width:0}
+.delivery-head-name{font-family:'Space Grotesk',sans-serif; font-weight:700; font-size:17px}
+.delivery-head-sub{font-size:12.5px; color:var(--fg-dim)}
+</style>
+<!-- Print stylesheet for the thermal ticket: only active while printing (media="print"), and
+     briefly toggled to "all" by printTicket() to measure the real printed height before setting
+     the dynamic @page size — same technique used in GRATINATA-POS. -->
+<style id="ticket-print-style" media="print">
+*{-webkit-print-color-adjust:exact !important; print-color-adjust:exact !important;}
+html,body{height:auto !important; min-height:0 !important; overflow:visible !important; margin:0 !important; padding:0 !important; background:#fff !important;}
+body>*:not(#ticket-print-wrap){display:none !important;}
+#ticket-print-wrap{position:static !important; display:block !important; background:#fff !important; padding:0 !important; width:100% !important; height:auto !important;}
+#ticket-print-wrap .modal{position:static !important; max-width:72mm !important; width:72mm !important; margin:0 !important; padding:2mm !important; border:none !important; box-shadow:none !important; max-height:none !important; overflow:visible !important; font-family:'Courier New',monospace !important;}
+#ticket-print-wrap *{color:#000 !important; background:#fff !important; border-color:#000 !important;}
+#ticket-print-wrap .modal-actions{display:none !important;}
 </style>
 </head>
 <body>
@@ -284,7 +308,8 @@ var firebaseConfig = {
     chevUp:'<path d="M5 12l5-5 5 5"/>',
     eye:'<path d="M2 10s3-5.2 8-5.2 8 5.2 8 5.2-3 5.2-8 5.2-8-5.2-8-5.2z"/><circle cx="10" cy="10" r="2.1"/>',
     eyeOff:'<path d="M2 10s3-5.2 8-5.2 8 5.2 8 5.2-3 5.2-8 5.2-8-5.2-8-5.2z"/><circle cx="10" cy="10" r="2.1"/><path d="M3.5 3.5l13 13"/>',
-    table:'<rect x="3" y="5" width="14" height="3" rx="1"/><path d="M5 8v7M15 8v7"/>'
+    table:'<rect x="3" y="5" width="14" height="3" rx="1"/><path d="M5 8v7M15 8v7"/>',
+    bike:'<circle cx="5" cy="15" r="2.4"/><circle cx="15" cy="15" r="2.4"/><path d="M5 15l3-7h3.5l2.5 7M8.5 8h4M12 4.3h2.6l2.2 4"/>'
   };
   function icon(name, cls){ return '<svg class="icon'+(cls?' '+cls:'')+'" viewBox="0 0 20 20">'+(ICONS[name]||'')+'</svg>'; }
 
@@ -305,15 +330,18 @@ var firebaseConfig = {
     modal: null,                // {type, data}
     modalError:'',
     confirmBox: null,           // {text, action}
-    ticket: null,
+    ticket: null, ticketIsReprint:false,
     ventasDate: todayStr(),
     pinVisible: {},
     mesas: [], mesasLoaded:false, mesasBootstrapped:false,
-    activeMesa: null, mesaCategory:'all'
+    activeMesa: null, mesaCategory:'all',
+    deliveries: [], deliveriesLoaded:false,
+    activeDelivery: null, deliveryCategory:'all'
   };
 
   var TABS = [
     {id:'mostrador', label:'Mostrador', icon:'receipt', roles:['admin','cajero']},
+    {id:'delivery', label:'Delivery', icon:'bike', roles:['admin','cajero']},
     {id:'mesas', label:'Mesas', icon:'table', roles:['admin','cajero']},
     {id:'productos', label:'Productos', icon:'box', roles:['admin']},
     {id:'ventas', label:'Ventas', icon:'chart', roles:['admin','cajero']},
@@ -390,16 +418,23 @@ var firebaseConfig = {
       state.mesasLoaded = true; render();
       ensureMesasBootstrap();
     }, function(){ state.mesasLoaded = true; render(); });
+
+    unsub.deliveries = db.collection('deliveries').onSnapshot(function(snap){
+      state.deliveries = snap.docs.map(function(d){ var o = Object.assign({id:d.id}, d.data()); if(!Array.isArray(o.items)) o.items=[]; return o; });
+      state.deliveriesLoaded = true; render();
+    }, function(){ state.deliveriesLoaded = true; render(); });
   }
 
   function ensureMesasBootstrap(){
     if(state.mesasBootstrapped || !state.db) return;
     state.mesasBootstrapped = true;
     if(state.mesas.length===0){
-      var batch = state.db.batch();
-      batch.set(state.db.collection('mesas').doc('mesa1'), {name:'Mesa 1', occupied:false, items:[], guests:null});
-      batch.set(state.db.collection('mesas').doc('mesa2'), {name:'Mesa 2', occupied:false, items:[], guests:null});
-      batch.commit().catch(function(){ state.mesasBootstrapped = false; });
+      try{
+        Promise.all([
+          state.db.collection('mesas').doc('mesa1').set({name:'Mesa 1', occupied:false, items:[], guests:null}),
+          state.db.collection('mesas').doc('mesa2').set({name:'Mesa 2', occupied:false, items:[], guests:null})
+        ]).catch(function(){ state.mesasBootstrapped = false; });
+      }catch(e){ state.mesasBootstrapped = false; }
     }
   }
 
@@ -466,9 +501,12 @@ var firebaseConfig = {
 
   function openCheckout(){
     var mesaId = (state.activeTab==='mesas' && state.activeMesa) ? state.activeMesa : null;
-    var items = mesaId ? (activeMesaObj() ? activeMesaObj().items : []) : state.cart;
+    var deliveryId = (state.activeTab==='delivery' && state.activeDelivery) ? state.activeDelivery : null;
+    var items = mesaId ? (activeMesaObj() ? activeMesaObj().items : [])
+      : deliveryId ? (activeDeliveryObj() ? activeDeliveryObj().items : [])
+      : state.cart;
     if(!items.length) return;
-    state.modal = {type:'checkout', payment:'', mesaId: mesaId, tip:{kind:'none', value:0}};
+    state.modal = {type:'checkout', payment:'', mesaId: mesaId, deliveryId: deliveryId, tip:{kind:'none', value:0}};
     render();
   }
   function selectPayment(method){ if(state.modal) { state.modal.payment = method; render(); } }
@@ -477,7 +515,16 @@ var firebaseConfig = {
       var m = state.mesas.find(function(x){ return x.id===state.modal.mesaId; });
       return m ? m.items.reduce(function(s,l){ return s+l.price*l.qty; }, 0) : 0;
     }
+    if(state.modal && state.modal.deliveryId){
+      var d = state.deliveries.find(function(x){ return x.id===state.modal.deliveryId; });
+      return d ? d.items.reduce(function(s,l){ return s+l.price*l.qty; }, 0) : 0;
+    }
     return cartSubtotal();
+  }
+  function deliveryFeeValue(){
+    if(!state.modal || !state.modal.deliveryId) return 0;
+    var d = state.deliveries.find(function(x){ return x.id===state.modal.deliveryId; });
+    return d ? (Number(d.fee)||0) : 0;
   }
   function setTipNone(){ if(!state.modal) return; state.modal.tip = {kind:'none', value:0}; render(); }
   function setTipPct10(){ if(!state.modal) return; state.modal.tip = {kind:'pct', value:10}; render(); }
@@ -492,17 +539,19 @@ var firebaseConfig = {
     if(state.modal.tip.kind==='amount') return Math.round(v);
     return 0;
   }
-  function grandTotal(){ return modalTotal() + tipAmountValue(); }
+  function grandTotal(){ return modalTotal() + tipAmountValue() + deliveryFeeValue(); }
   function $id(id){ return document.getElementById(id); }
 
   async function confirmOrder(){
     if(!state.modal || !state.modal.payment || !state.db) return;
     var mesaObj = state.modal.mesaId ? state.mesas.find(function(x){ return x.id===state.modal.mesaId; }) : null;
-    var sourceItems = mesaObj ? mesaObj.items : state.cart;
+    var deliveryObj = state.modal.deliveryId ? state.deliveries.find(function(x){ return x.id===state.modal.deliveryId; }) : null;
+    var sourceItems = mesaObj ? mesaObj.items : (deliveryObj ? deliveryObj.items : state.cart);
     var items = sourceItems.map(function(l){ var it = {name:l.name, price:l.price, qty:l.qty}; if(l.note) it.note = l.note; return it; });
     var subtotal = items.reduce(function(s,l){ return s+l.price*l.qty; }, 0);
-    var tip = mesaObj ? tipAmountValue() : 0;
-    var total = subtotal + tip;
+    var tip = (mesaObj || deliveryObj) ? tipAmountValue() : 0;
+    var fee = deliveryObj ? (Number(deliveryObj.fee)||0) : 0;
+    var total = subtotal + tip + fee;
     var todayCount = state.orders.filter(function(o){ return dateStrOf(o.createdAt)===todayStr(); }).length;
     var number = todayCount + 1;
     var order = {
@@ -512,15 +561,20 @@ var firebaseConfig = {
       createdBy: state.currentUser ? state.currentUser.name : ''
     };
     if(mesaObj){ order.mesa = mesaObj.name; if(mesaObj.guests) order.guests = mesaObj.guests; }
+    if(deliveryObj){ order.type = 'delivery'; order.dlName = deliveryObj.client||''; order.dlPhone = deliveryObj.phone||''; order.dlAddr = deliveryObj.address||''; order.fee = fee; }
     try{
       await state.db.collection('orders').add(order);
       if(mesaObj){
         await state.db.collection('mesas').doc(mesaObj.id).update({occupied:false, items:[], guests:null});
         state.activeMesa = null;
+      } else if(deliveryObj){
+        await state.db.collection('deliveries').doc(deliveryObj.id).delete();
+        state.activeDelivery = null;
       } else {
         state.cart = [];
       }
       state.ticket = order;
+      state.ticketIsReprint = false;
       state.cartExpanded=false; state.modal=null;
       render();
     }catch(e){
@@ -562,7 +616,90 @@ var firebaseConfig = {
     render();
     persistMesa(m.id, {items:m.items});
   }
-  function closeTicket(){ state.ticket=null; render(); }
+  /* ---------------- delivery ---------------- */
+  function activeDeliveryObj(){ return state.deliveries.find(function(x){ return x.id===state.activeDelivery; }); }
+  function openDeliveryOrder(id){ state.activeDelivery = id; state.deliveryCategory='all'; state.cartExpanded=false; render(); }
+  function backFromDelivery(){ state.activeDelivery = null; render(); }
+  function setDeliveryCategory(cat){ state.deliveryCategory = cat; render(); }
+  function persistDelivery(id, patch){ if(!state.db) return; state.db.collection('deliveries').doc(id).update(patch).catch(function(){}); }
+
+  function newDeliveryOrder(){ state.modal = {type:'newDelivery', data:{client:'', phone:'', address:'', fee:''}}; state.modalError=''; render(); }
+  async function createDelivery(form){
+    if(!state.db) return;
+    var client = form.client.value.trim();
+    var address = form.address.value.trim();
+    var phone = form.phone.value.trim();
+    var fee = Number(form.fee.value) || 0;
+    if(!client || !address){ state.modalError='El nombre y la dirección son obligatorios.'; render(); return; }
+    try{
+      var ref = await state.db.collection('deliveries').add({client:client, phone:phone, address:address, fee:fee, items:[], createdAt:new Date().toISOString()});
+      state.modal=null; state.activeDelivery = ref.id; state.deliveryCategory='all'; render();
+    }catch(e){ state.modalError='No se pudo crear el pedido.'; render(); }
+  }
+  function editDelivery(){
+    var d = activeDeliveryObj(); if(!d) return;
+    state.modal = {type:'editDelivery', data:{id:d.id, client:d.client||'', phone:d.phone||'', address:d.address||'', fee:d.fee||''}};
+    state.modalError=''; render();
+  }
+  async function saveDeliveryInfo(form){
+    var d = activeDeliveryObj(); if(!d || !state.db) return;
+    var client = form.client.value.trim();
+    var address = form.address.value.trim();
+    var phone = form.phone.value.trim();
+    var fee = Number(form.fee.value) || 0;
+    if(!client || !address){ state.modalError='El nombre y la dirección son obligatorios.'; render(); return; }
+    try{
+      await state.db.collection('deliveries').doc(d.id).update({client:client, phone:phone, address:address, fee:fee});
+      state.modal=null; render();
+    }catch(e){ state.modalError='No se pudo guardar.'; render(); }
+  }
+  function addToDeliveryCart(pid){
+    var d = activeDeliveryObj(); if(!d) return;
+    var p = state.products.find(function(x){ return x.id===pid; });
+    if(!p || p.active===false) return;
+    var line = d.items.find(function(l){ return l.id===pid; });
+    if(line) line.qty += 1;
+    else d.items.push({id:p.id, name:p.name, price:Number(p.price)||0, qty:1});
+    render();
+    persistDelivery(d.id, {items:d.items});
+  }
+  function deliveryInc(pid){ var d=activeDeliveryObj(); if(!d) return; var l=d.items.find(function(x){return x.id===pid;}); if(l){ l.qty+=1; render(); persistDelivery(d.id,{items:d.items}); } }
+  function deliveryDec(pid){ var d=activeDeliveryObj(); if(!d) return; var l=d.items.find(function(x){return x.id===pid;}); if(l){ l.qty-=1; if(l.qty<=0) d.items=d.items.filter(function(x){return x.id!==pid;}); render(); persistDelivery(d.id,{items:d.items}); } }
+  function deliveryRemove(pid){ var d=activeDeliveryObj(); if(!d) return; d.items = d.items.filter(function(x){ return x.id!==pid; }); render(); persistDelivery(d.id,{items:d.items}); }
+  function deliveryLineNote(pid){
+    var d = activeDeliveryObj(); if(!d) return;
+    var l = d.items.find(function(x){ return x.id===pid; }); if(!l) return;
+    var val = window.prompt('Comentario para "'+l.name+'":', l.note||'');
+    if(val===null) return;
+    l.note = val.trim();
+    render();
+    persistDelivery(d.id, {items:d.items});
+  }
+  function cancelDeliveryOrder(){
+    var d = activeDeliveryObj(); if(!d || d.items.length || !state.db) return;
+    state.db.collection('deliveries').doc(d.id).delete().catch(function(){});
+    state.activeDelivery = null; render();
+  }
+
+  function closeTicket(){ state.ticket=null; state.ticketIsReprint=false; render(); }
+  function reprintOrder(id){ var o = state.orders.find(function(x){ return x.id===id; }); if(!o) return; state.ticket = o; state.ticketIsReprint = true; render(); }
+  function printTicket(){
+    try{
+      var style = document.getElementById('ticket-print-style');
+      var wrap = document.getElementById('ticket-print-wrap');
+      var dp = document.getElementById('dyn-page');
+      if(!dp){ dp = document.createElement('style'); dp.id='dyn-page'; document.head.appendChild(dp); }
+      if(style && wrap){
+        var modalEl = wrap.querySelector('.modal');
+        style.media = 'all';
+        var h = modalEl.getBoundingClientRect().height;
+        style.media = 'print';
+        var mm = Math.max(60, Math.ceil(h*25.4/96) + 10);
+        dp.textContent = '@page{size:80mm '+mm+'mm; margin:0}';
+      }
+    }catch(e){}
+    window.print();
+  }
   function closeModal(){ state.modal=null; state.modalError=''; render(); }
 
   function confirmVoidOrder(id){ state.confirmBox = {text:'¿Anular este pedido? El monto dejará de contarse en las ventas.', action:function(){ voidOrder(id); }}; render(); }
@@ -678,6 +815,7 @@ var firebaseConfig = {
 
     html += '<main class="content">';
     if(state.activeTab==='mostrador') html += renderMostrador();
+    else if(state.activeTab==='delivery') html += renderDelivery();
     else if(state.activeTab==='mesas') html += renderMesas();
     else if(state.activeTab==='productos' && isAdmin()) html += renderProductos();
     else if(state.activeTab==='ventas') html += renderVentas();
@@ -857,6 +995,76 @@ var firebaseConfig = {
     return h;
   }
 
+  /* ---------------- render: delivery ---------------- */
+  function renderDelivery(){
+    if(!state.deliveriesLoaded || !state.productsLoaded){
+      return '<div class="loading-block"><span class="spinner"></span> Cargando delivery…</div>';
+    }
+    if(state.activeDelivery){
+      var d = activeDeliveryObj();
+      if(!d){ state.activeDelivery = null; return renderDelivery(); }
+      var cats = categoriesFromProducts();
+      var list = activeProducts();
+      if(state.deliveryCategory!=='all') list = list.filter(function(p){ return (p.category||'Otros')===state.deliveryCategory; });
+
+      var chips = '<div class="chips"><button class="chip'+(state.deliveryCategory==='all'?' active':'')+'" data-action="setDeliveryCategory" data-cat="all">Todos</button>';
+      cats.forEach(function(c){ chips += '<button class="chip'+(state.deliveryCategory===c?' active':'')+'" data-action="setDeliveryCategory" data-cat="'+escapeHtml(c)+'">'+escapeHtml(c)+'</button>'; });
+      chips += '</div>';
+
+      var grid;
+      if(!list.length){
+        grid = '<div class="empty-state">'+icon('box')+'<p>'+(state.products.length? 'No hay productos en esta categoría.' : 'Todavía no hay productos cargados.')+'</p></div>';
+      } else {
+        grid = '<div class="product-grid">';
+        list.forEach(function(p){
+          grid += '<button class="product-card" data-action="addToDeliveryCart" data-id="'+p.id+'"><span class="pname">'+escapeHtml(p.name)+'</span><span class="pprice tnum">'+fmtCLP(p.price)+'</span></button>';
+        });
+        grid += '</div>';
+      }
+
+      var header = '<div class="delivery-head">'+
+        '<button class="btn btn-secondary" data-action="backFromDelivery">‹ Volver a delivery</button>'+
+        '<div class="delivery-head-info"><span class="delivery-head-name">'+escapeHtml(d.client)+'</span>'+
+        '<span class="delivery-head-sub">'+escapeHtml(d.address)+(d.phone?' · '+escapeHtml(d.phone):'')+(d.fee?' · Envío '+fmtCLP(d.fee):'')+'</span></div>'+
+        '<div style="display:flex; gap:8px">'+
+        '<button class="btn-icon" data-action="editDelivery" aria-label="Editar datos">'+icon('pencil','icon-sm')+'</button>'+
+        (!d.items.length ? '<button class="btn btn-ghost" data-action="cancelDeliveryOrder">Cancelar pedido</button>' : '')+
+        '</div></div>';
+
+      var cartHtml = renderCartContent(d.items, {inc:'deliveryInc', dec:'deliveryDec', remove:'deliveryRemove', note:'deliveryLineNote', title: escapeHtml(d.client)});
+      var out = header + '<div class="mostrador-grid"><div>'+chips+grid+'</div>';
+      out += '<div class="cart-panel">'+cartHtml+'</div></div>';
+
+      var count = d.items.reduce(function(s,l){ return s+l.qty; }, 0);
+      var total = d.items.reduce(function(s,l){ return s+l.price*l.qty; }, 0);
+      out += '<div class="cart-mobile">';
+      if(count>0){
+        out += '<button class="cart-bar" data-action="toggleCart">'+count+' ítem'+(count===1?'':'s')+' · '+fmtCLP(total)+' <span>'+icon(state.cartExpanded?'chevDown':'chevUp','icon-sm')+'</span></button>';
+        out += '<div class="cart-sheet"'+(state.cartExpanded?'':' hidden')+'>'+cartHtml+'</div>';
+      }
+      out += '</div>';
+      return out;
+    }
+
+    var h = '<div class="list-toolbar"><h3 style="margin:0">Pedidos de delivery</h3><button class="btn btn-primary" data-action="newDeliveryOrder">'+icon('plus','icon-sm')+' Nuevo pedido</button></div>';
+    var active = state.deliveries.slice().sort(function(a,b){ return new Date(b.createdAt)-new Date(a.createdAt); });
+    if(!active.length){
+      h += '<div class="empty-state">'+icon('bike')+'<p>No hay pedidos de delivery en curso.</p></div>';
+      return h;
+    }
+    h += '<div class="delivery-list">';
+    active.forEach(function(d){
+      var total = (d.items||[]).reduce(function(s,l){ return s+l.price*l.qty; }, 0) + (Number(d.fee)||0);
+      h += '<button class="delivery-card" data-action="openDeliveryOrder" data-id="'+d.id+'">'+
+        '<div class="delivery-card-main"><div class="delivery-card-name">'+escapeHtml(d.client)+'</div>'+
+        '<div class="delivery-card-sub">'+escapeHtml(d.address)+(d.phone?' · '+escapeHtml(d.phone):'')+'</div></div>'+
+        '<span class="delivery-card-total tnum">'+((d.items||[]).length?fmtCLP(total):'—')+'</span>'+
+        '</button>';
+    });
+    h += '</div>';
+    return h;
+  }
+
   /* ---------------- render: productos ---------------- */
   function renderProductos(){
     var h = '<div class="list-toolbar"><h3 style="margin:0">Catálogo</h3><button class="btn btn-primary" data-action="newProduct">'+icon('plus','icon-sm')+' Nuevo producto</button></div>';
@@ -908,8 +1116,9 @@ var firebaseConfig = {
       var voided = o.status==='anulado';
       h += '<div class="data-row'+(voided?' inactive':'')+'">'+
         '<div class="data-row-main"><div class="data-row-title"><span class="tnum">#'+o.number+'</span> · '+fmtTime(o.createdAt)+' · <span class="badge badge-'+(voided?'anulado':'completado')+'">'+(voided?'Anulado':'Completado')+'</span></div>'+
-        '<div class="data-row-sub">'+(o.items||[]).length+' ítem'+(((o.items||[]).length===1)?'':'s')+' · '+paymentLabel(o.payment)+' · '+escapeHtml(o.createdBy||'')+'</div></div>'+
+        '<div class="data-row-sub">'+(o.items||[]).length+' ítem'+(((o.items||[]).length===1)?'':'s')+' · '+paymentLabel(o.payment)+(o.type==='delivery'?' · Delivery: '+escapeHtml(o.dlName||''):(o.mesa?' · '+escapeHtml(o.mesa):''))+' · '+escapeHtml(o.createdBy||'')+'</div></div>'+
         '<div class="data-row-actions"><span class="tnum" style="font-weight:700; margin-right:4px">'+fmtCLP(o.total)+'</span>'+
+        (!voided ? '<button class="btn-icon" data-action="reprintOrder" data-id="'+o.id+'" aria-label="Reimprimir">'+icon('receipt','icon-sm')+'</button>' : '')+
         (!voided && isAdmin() ? '<button class="btn-icon" data-action="confirmVoidOrder" data-id="'+o.id+'">'+icon('trash','icon-sm')+'</button>' : '')+
         '</div></div>';
     });
@@ -985,11 +1194,17 @@ var firebaseConfig = {
     var body = '';
     if(m.type==='checkout'){
       var isMesaCheckout = !!m.mesaId;
+      var isDeliveryCheckout = !!m.deliveryId;
+      var showTip = isMesaCheckout || isDeliveryCheckout;
+      var feeVal = deliveryFeeValue();
       var tip = m.tip || {kind:'none', value:0};
+      var extras = [];
+      if(feeVal>0) extras.push('envío '+fmtCLP(feeVal));
+      if(showTip && tipAmountValue()>0) extras.push('propina '+fmtCLP(tipAmountValue()));
       body = '<h2>Cobrar pedido</h2>'+
-        '<div class="checkout-total"><span class="amount tnum">'+fmtCLP(isMesaCheckout?grandTotal():modalTotal())+'</span><span class="label">Total a cobrar'+(isMesaCheckout && tipAmountValue()>0 ? ' (incluye propina '+fmtCLP(tipAmountValue())+')' : '')+'</span></div>'+
+        '<div class="checkout-total"><span class="amount tnum">'+fmtCLP(showTip?grandTotal():modalTotal())+'</span><span class="label">Total a cobrar'+(extras.length ? ' (incluye '+extras.join(' + ')+')' : '')+'</span></div>'+
         (state.modalError ? '<div class="modal-error">'+escapeHtml(state.modalError)+'</div>' : '');
-      if(isMesaCheckout){
+      if(showTip){
         body += '<div class="tip-label">Propina (opcional)</div>'+
           '<div class="pay-methods tip-methods">'+
             '<button type="button" class="btn btn-secondary pay-btn'+(tip.kind==='none'?' selected':'')+'" data-action="setTipNone">Sin propina</button>'+
@@ -1042,6 +1257,28 @@ var firebaseConfig = {
         '<div class="field"><label>Subtítulo</label><input name="subtitle" value="'+escapeHtml(b.subtitle||'')+'" placeholder="Pollo y empanadas"></div>'+
         '<div class="modal-actions"><button type="button" class="btn btn-secondary" data-action="closeModal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar</button></div>'+
         '</form>';
+    } else if(m.type==='newDelivery'){
+      var nd = m.data;
+      body = '<h2>Nuevo pedido de delivery</h2>'+
+        (state.modalError ? '<div class="modal-error">'+escapeHtml(state.modalError)+'</div>' : '')+
+        '<form id="delivery-form">'+
+        '<div class="field"><label>Nombre *</label><input name="client" value="'+escapeHtml(nd.client)+'" autofocus required></div>'+
+        '<div class="field"><label>Teléfono</label><input name="phone" type="tel" value="'+escapeHtml(nd.phone)+'" placeholder="+56 9 ..."></div>'+
+        '<div class="field"><label>Dirección *</label><input name="address" value="'+escapeHtml(nd.address)+'" placeholder="Calle, número, comuna" required></div>'+
+        '<div class="field"><label>Costo de envío (CLP)</label><input name="fee" type="number" min="0" step="1" value="'+escapeHtml(nd.fee)+'" placeholder="0"></div>'+
+        '<div class="modal-actions"><button type="button" class="btn btn-secondary" data-action="closeModal">Cancelar</button><button type="submit" class="btn btn-primary">Crear pedido</button></div>'+
+        '</form>';
+    } else if(m.type==='editDelivery'){
+      var ed = m.data;
+      body = '<h2>Editar datos de entrega</h2>'+
+        (state.modalError ? '<div class="modal-error">'+escapeHtml(state.modalError)+'</div>' : '')+
+        '<form id="delivery-edit-form">'+
+        '<div class="field"><label>Nombre *</label><input name="client" value="'+escapeHtml(ed.client)+'" autofocus required></div>'+
+        '<div class="field"><label>Teléfono</label><input name="phone" type="tel" value="'+escapeHtml(ed.phone)+'"></div>'+
+        '<div class="field"><label>Dirección *</label><input name="address" value="'+escapeHtml(ed.address)+'" required></div>'+
+        '<div class="field"><label>Costo de envío (CLP)</label><input name="fee" type="number" min="0" step="1" value="'+escapeHtml(ed.fee)+'"></div>'+
+        '<div class="modal-actions"><button type="button" class="btn btn-secondary" data-action="closeModal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar</button></div>'+
+        '</form>';
     }
     return '<div class="modal-backdrop" data-action="backdropClose"><div class="modal">'+body+'</div></div>';
   }
@@ -1064,14 +1301,19 @@ var firebaseConfig = {
       return '<div class="ticket-item-row"><span class="ti-name">'+it.qty+'× '+escapeHtml(it.name)+'</span><span class="tnum">'+fmtCLP(it.price*it.qty)+'</span></div>'+
         (it.note ? '<div class="ticket-item-note">'+escapeHtml(it.note)+'</div>' : '');
     }).join('');
+    var feeRow = o.fee ? '<div class="ticket-item-row"><span class="ti-name">Envío</span><span class="tnum">'+fmtCLP(o.fee)+'</span></div>' : '';
     var tipRow = o.tip ? '<div class="ticket-item-row"><span class="ti-name">Propina</span><span class="tnum">'+fmtCLP(o.tip)+'</span></div>' : '';
-    return '<div class="modal-backdrop"><div class="modal ticket">'+
+    var dlBlock = o.type==='delivery' ? '<div class="ticket-meta" style="margin:-6px 0 12px">'+escapeHtml(o.dlAddr||'')+(o.dlPhone?' · '+escapeHtml(o.dlPhone):'')+'</div>' : '';
+    var metaPrefix = o.mesa ? (escapeHtml(o.mesa)+(o.guests?' · '+o.guests+' comensales':'')+' · ') : (o.type==='delivery' ? ('Delivery: '+escapeHtml(o.dlName||'')+' · ') : '');
+    return '<div class="modal-backdrop" id="ticket-print-wrap"><div class="modal ticket">'+
       '<div class="ticket-head"><div class="brand-name" style="font-size:16px">'+escapeHtml(state.settings.businessName)+'</div>'+
       '<div class="tnum-badge">Pedido #'+o.number+'</div></div>'+
-      '<div class="ticket-items">'+itemsHtml+tipRow+'</div>'+
+      dlBlock+
+      '<div class="ticket-items">'+itemsHtml+feeRow+tipRow+'</div>'+
       '<div class="ticket-foot"><span>Total</span><span class="amount tnum">'+fmtCLP(o.total)+'</span></div>'+
-      '<div class="ticket-meta">'+(o.mesa?escapeHtml(o.mesa)+(o.guests?' · '+o.guests+' comensales':'')+' · ':'')+paymentLabel(o.payment)+' · '+fmtDateHuman(o.createdAt)+'</div>'+
-      '<button class="btn btn-primary btn-block" data-action="closeTicket">Nuevo pedido</button>'+
+      '<div class="ticket-meta">'+metaPrefix+paymentLabel(o.payment)+' · '+fmtDateHuman(o.createdAt)+'</div>'+
+      '<div class="modal-actions"><button class="btn btn-secondary" data-action="printTicket">'+icon('receipt','icon-sm')+' Imprimir</button>'+
+      '<button class="btn btn-primary" data-action="closeTicket">'+(state.ticketIsReprint?'Cerrar':'Nuevo pedido')+'</button></div>'+
       '</div></div>';
   }
 
@@ -1101,6 +1343,8 @@ var firebaseConfig = {
       case 'toggleProductActive': toggleProductActive(id); break;
       case 'confirmDeleteProduct': confirmDeleteProduct(id); break;
       case 'confirmVoidOrder': confirmVoidOrder(id); break;
+      case 'reprintOrder': reprintOrder(id); break;
+      case 'printTicket': printTicket(); break;
       case 'newUser': newUser(); break;
       case 'editUser': editUser(id); break;
       case 'togglePin': togglePinVisible(id); break;
@@ -1118,6 +1362,17 @@ var firebaseConfig = {
       case 'mesaRemove': mesaRemove(id); break;
       case 'liberarMesa': liberarMesa(); break;
       case 'mesaLineNote': mesaLineNote(id); break;
+      case 'newDeliveryOrder': newDeliveryOrder(); break;
+      case 'openDeliveryOrder': openDeliveryOrder(id); break;
+      case 'backFromDelivery': backFromDelivery(); break;
+      case 'setDeliveryCategory': setDeliveryCategory(el.dataset.cat); break;
+      case 'addToDeliveryCart': addToDeliveryCart(id); break;
+      case 'deliveryInc': deliveryInc(id); break;
+      case 'deliveryDec': deliveryDec(id); break;
+      case 'deliveryRemove': deliveryRemove(id); break;
+      case 'deliveryLineNote': deliveryLineNote(id); break;
+      case 'editDelivery': editDelivery(); break;
+      case 'cancelDeliveryOrder': cancelDeliveryOrder(); break;
       case 'setTipNone': setTipNone(); break;
       case 'setTipPct10': setTipPct10(); break;
       case 'setTipCustomPct': setTipCustomPct(); break;
@@ -1146,6 +1401,8 @@ var firebaseConfig = {
     if(e.target.id==='product-form'){ e.preventDefault(); saveProduct(e.target); }
     else if(e.target.id==='user-form'){ e.preventDefault(); saveUser(e.target); }
     else if(e.target.id==='business-form'){ e.preventDefault(); saveBusiness(e.target); }
+    else if(e.target.id==='delivery-form'){ e.preventDefault(); createDelivery(e.target); }
+    else if(e.target.id==='delivery-edit-form'){ e.preventDefault(); saveDeliveryInfo(e.target); }
   });
 
   render();
