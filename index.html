@@ -325,6 +325,9 @@ var firebaseConfig = {
     pinBuffer:'', pinError:false,
     activeTab:'mostrador',
     activeCategory:'all',
+    mostradorSearch:'',
+    mesaSearch:'',
+    productosCategory:'all', productosSearch:'',
     cart: [],                   // {id,name,price,qty}
     cartExpanded:false,
     modal: null,                // {type, data}
@@ -336,7 +339,8 @@ var firebaseConfig = {
     mesas: [], mesasLoaded:false, mesasBootstrapped:false,
     activeMesa: null, mesaCategory:'all',
     deliveries: [], deliveriesLoaded:false,
-    activeDelivery: null, deliveryCategory:'all'
+    activeDelivery: null, deliveryCategory:'all',
+    reportesPeriod:'hoy', reportesRangeFrom: todayStr(), reportesRangeTo: todayStr()
   };
 
   var TABS = [
@@ -349,6 +353,18 @@ var firebaseConfig = {
     {id:'usuarios', label:'Usuarios', icon:'users', roles:['admin']}
   ];
   var DEFAULT_CATEGORIES = ['Pollo','Empanadas','Bebidas','Extras'];
+  var REPORT_PERIODS = [['hoy','Hoy'],['ayer','Ayer'],['7','Últimos 7 días'],['30','Últimos 30 días'],['mes','Este mes'],['mespas','Mes pasado'],['rango','Rango']];
+  function ymd(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+  function reportPeriodRange(period){
+    var now = new Date(), y=now.getFullYear(), m=now.getMonth(), d=now.getDate();
+    if(period==='ayer'){ var t=ymd(new Date(y,m,d-1)); return {from:t, to:t}; }
+    if(period==='7'){ return {from:ymd(new Date(y,m,d-6)), to:ymd(now)}; }
+    if(period==='30'){ return {from:ymd(new Date(y,m,d-29)), to:ymd(now)}; }
+    if(period==='mes'){ return {from:ymd(new Date(y,m,1)), to:ymd(now)}; }
+    if(period==='mespas'){ return {from:ymd(new Date(y,m-1,1)), to:ymd(new Date(y,m,0))}; }
+    if(period==='rango'){ var f=state.reportesRangeFrom||ymd(now), tt=state.reportesRangeTo||ymd(now); return f<=tt ? {from:f, to:tt} : {from:tt, to:f}; }
+    var tdy=ymd(now); return {from:tdy, to:tdy}; // 'hoy' and fallback
+  }
 
   /* ---------------- helpers ---------------- */
   function escapeHtml(s){ return String(s==null?'':s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
@@ -364,6 +380,12 @@ var firebaseConfig = {
     activeProducts().forEach(function(p){ var c=p.category||'Otros'; if(!seen[c]){ seen[c]=true; out.push(c); } });
     return out.length ? out : DEFAULT_CATEGORIES;
   }
+  function categoriesFromAllProducts(){
+    var seen = {}, out = [];
+    state.products.forEach(function(p){ var c=p.category||'Otros'; if(!seen[c]){ seen[c]=true; out.push(c); } });
+    return out;
+  }
+  function setProductosCategory(cat){ state.productosCategory = cat; render(); }
   function cartSubtotal(){ return state.cart.reduce(function(s,l){ return s+l.price*l.qty; }, 0); }
   function cartCount(){ return state.cart.reduce(function(s,l){ return s+l.qty; }, 0); }
   function can(role){ return state.currentUser && state.currentUser.role===role; }
@@ -485,6 +507,11 @@ var firebaseConfig = {
   }
 
   function setCategory(cat){ state.activeCategory = cat; render(); }
+  function setReportesPeriod(p){
+    state.reportesPeriod = p;
+    if(p==='rango' && !state.reportesRangeFrom){ state.reportesRangeFrom = todayStr(); state.reportesRangeTo = todayStr(); }
+    render();
+  }
 
   function addToCart(id){
     var p = state.products.find(function(x){ return x.id===id; });
@@ -585,7 +612,7 @@ var firebaseConfig = {
 
   /* ---------------- mesas ---------------- */
   function activeMesaObj(){ return state.mesas.find(function(x){ return x.id===state.activeMesa; }); }
-  function openMesaTable(id){ state.activeMesa = id; state.mesaCategory='all'; state.cartExpanded=false; render(); }
+  function openMesaTable(id){ state.activeMesa = id; state.mesaCategory='all'; state.mesaSearch=''; state.cartExpanded=false; render(); }
   function backFromMesa(){ state.activeMesa = null; render(); }
   function setMesaCategory(cat){ state.mesaCategory = cat; render(); }
   function persistMesa(id, patch){ if(!state.db) return; state.db.collection('mesas').doc(id).update(patch).catch(function(){}); }
@@ -692,9 +719,13 @@ var firebaseConfig = {
       if(style && wrap){
         var modalEl = wrap.querySelector('.modal');
         style.media = 'all';
-        var h = modalEl.getBoundingClientRect().height;
+        void modalEl.offsetHeight; // force a layout flush before measuring
+        var rect = modalEl.getBoundingClientRect();
+        var h = rect.height || modalEl.scrollHeight || 0;
         style.media = 'print';
-        var mm = Math.max(60, Math.ceil(h*25.4/96) + 10);
+        // Floor kept well above the 80mm width so a failed/short measurement
+        // (h===0) can never flip the page into landscape.
+        var mm = Math.max(120, Math.ceil(h*25.4/96) + 10);
         dp.textContent = '@page{size:80mm '+mm+'mm; margin:0}';
       }
     }catch(e){}
@@ -784,14 +815,35 @@ var firebaseConfig = {
   }
 
   /* ---------------- render: shell ---------------- */
-  function render(){
+  // Replaces #app's content while preserving focus + cursor position on a
+  // focused text input (identified by its id) across the full re-render —
+  // needed for the live-filtering search boxes, which re-render on every
+  // keystroke.
+  function setAppHtml(html){
     var app = document.getElementById('app');
+    var active = document.activeElement;
+    var focusedId = active && active.id;
+    var selStart, selEnd;
+    if(focusedId && (active.tagName==='INPUT' || active.tagName==='TEXTAREA')){
+      try{ selStart = active.selectionStart; selEnd = active.selectionEnd; }catch(e){}
+    }
+    app.innerHTML = html;
+    if(focusedId){
+      var el = document.getElementById(focusedId);
+      if(el && (el.tagName==='INPUT' || el.tagName==='TEXTAREA')){
+        el.focus();
+        if(selStart!=null){ try{ el.setSelectionRange(selStart, selEnd); }catch(e){} }
+      }
+    }
+  }
+
+  function render(){
     if(state.db===undefined){
-      app.innerHTML = fullscreenMsg(icon('receipt'), state.settings.businessName, 'Cargando…');
+      setAppHtml(fullscreenMsg(icon('receipt'), state.settings.businessName, 'Cargando…'));
       return;
     }
     if(!state.currentUser){
-      app.innerHTML = renderLogin();
+      setAppHtml(renderLogin());
       return;
     }
     var visibleTabs = TABS.filter(function(t){ return t.roles.indexOf(state.currentUser.role)>-1; });
@@ -827,7 +879,7 @@ var firebaseConfig = {
     if(state.confirmBox) html += renderConfirm();
     if(state.ticket) html += renderTicket();
 
-    app.innerHTML = html;
+    setAppHtml(html);
   }
 
   function fullscreenMsg(ic, title, msg){
@@ -869,6 +921,10 @@ var firebaseConfig = {
     var cats = categoriesFromProducts();
     var list = activeProducts();
     if(state.activeCategory!=='all') list = list.filter(function(p){ return (p.category||'Otros')===state.activeCategory; });
+    var searchQ = state.mostradorSearch.trim().toLowerCase();
+    if(searchQ) list = list.filter(function(p){ return (p.name||'').toLowerCase().indexOf(searchQ)>-1; });
+
+    var searchBox = '<div class="field" style="margin-bottom:12px"><input id="mostrador-search" placeholder="Buscar producto…" value="'+escapeHtml(state.mostradorSearch)+'" autocomplete="off"></div>';
 
     var chips = '<div class="chips"><button class="chip'+(state.activeCategory==='all'?' active':'')+'" data-action="setCategory" data-cat="all">Todos</button>';
     cats.forEach(function(c){ chips += '<button class="chip'+(state.activeCategory===c?' active':'')+'" data-action="setCategory" data-cat="'+escapeHtml(c)+'">'+escapeHtml(c)+'</button>'; });
@@ -876,7 +932,7 @@ var firebaseConfig = {
 
     var grid;
     if(!list.length){
-      grid = '<div class="empty-state">'+icon('box')+'<p>'+(state.products.length? 'No hay productos en esta categoría.' : (isAdmin() ? 'Todavía no hay productos. Agrega el primero en la pestaña Productos.' : 'Todavía no hay productos cargados.'))+'</p>'+
+      grid = '<div class="empty-state">'+icon('box')+'<p>'+(searchQ ? 'No hay productos que coincidan con la búsqueda.' : (state.products.length? 'No hay productos en esta categoría.' : (isAdmin() ? 'Todavía no hay productos. Agrega el primero en la pestaña Productos.' : 'Todavía no hay productos cargados.')))+'</p>'+
         (isAdmin() && !state.products.length ? '<button class="btn btn-primary" data-action="setTab" data-tab="productos" style="margin-top:12px">Ir a Productos</button>' : '')+
         '</div>';
     } else {
@@ -888,7 +944,7 @@ var firebaseConfig = {
     }
 
     var cartHtml = renderCartContent(state.cart);
-    var out = '<div class="mostrador-grid"><div>'+chips+grid+'</div>';
+    var out = '<div class="mostrador-grid"><div>'+searchBox+chips+grid+'</div>';
     out += '<div class="cart-panel">'+cartHtml+'</div>';
     out += '</div>';
 
@@ -944,6 +1000,10 @@ var firebaseConfig = {
       var cats = categoriesFromProducts();
       var list = activeProducts();
       if(state.mesaCategory!=='all') list = list.filter(function(p){ return (p.category||'Otros')===state.mesaCategory; });
+      var searchQ = state.mesaSearch.trim().toLowerCase();
+      if(searchQ) list = list.filter(function(p){ return (p.name||'').toLowerCase().indexOf(searchQ)>-1; });
+
+      var searchBox = '<div class="field" style="margin-bottom:12px"><input id="mesa-search" placeholder="Buscar producto…" value="'+escapeHtml(state.mesaSearch)+'" autocomplete="off"></div>';
 
       var chips = '<div class="chips"><button class="chip'+(state.mesaCategory==='all'?' active':'')+'" data-action="setMesaCategory" data-cat="all">Todos</button>';
       cats.forEach(function(c){ chips += '<button class="chip'+(state.mesaCategory===c?' active':'')+'" data-action="setMesaCategory" data-cat="'+escapeHtml(c)+'">'+escapeHtml(c)+'</button>'; });
@@ -951,7 +1011,7 @@ var firebaseConfig = {
 
       var grid;
       if(!list.length){
-        grid = '<div class="empty-state">'+icon('box')+'<p>'+(state.products.length? 'No hay productos en esta categoría.' : 'Todavía no hay productos cargados.')+'</p></div>';
+        grid = '<div class="empty-state">'+icon('box')+'<p>'+(searchQ ? 'No hay productos que coincidan con la búsqueda.' : (state.products.length? 'No hay productos en esta categoría.' : 'Todavía no hay productos cargados.'))+'</p></div>';
       } else {
         grid = '<div class="product-grid">';
         list.forEach(function(p){
@@ -968,7 +1028,7 @@ var firebaseConfig = {
         '</div>';
 
       var cartHtml = renderCartContent(m.items, {inc:'mesaInc', dec:'mesaDec', remove:'mesaRemove', note:'mesaLineNote', title: escapeHtml(m.name)});
-      var out = header + '<div class="mostrador-grid"><div>'+chips+grid+'</div>';
+      var out = header + '<div class="mostrador-grid"><div>'+searchBox+chips+grid+'</div>';
       out += '<div class="cart-panel">'+cartHtml+'</div></div>';
 
       var count = m.items.reduce(function(s,l){ return s+l.qty; }, 0);
@@ -1071,9 +1131,24 @@ var firebaseConfig = {
     if(!state.productsLoaded) return h+'<div class="loading-block"><span class="spinner"></span> Cargando…</div>';
     if(!state.products.length) return h+'<div class="empty-state">'+icon('box')+'<p>Agrega tu primer producto para empezar a vender.</p></div>';
 
+    var allCats = categoriesFromAllProducts();
+    var chips = '<div class="chips"><button class="chip'+(state.productosCategory==='all'?' active':'')+'" data-action="setProductosCategory" data-cat="all">Todos</button>';
+    allCats.forEach(function(c){ chips += '<button class="chip'+(state.productosCategory===c?' active':'')+'" data-action="setProductosCategory" data-cat="'+escapeHtml(c)+'">'+escapeHtml(c)+'</button>'; });
+    chips += '</div>';
+    h += chips;
+    h += '<div class="field" style="margin-bottom:12px"><input id="productos-search" placeholder="Buscar producto…" value="'+escapeHtml(state.productosSearch)+'" autocomplete="off"></div>';
+
+    var searchQ = state.productosSearch.trim().toLowerCase();
+    var filtered = state.products.filter(function(p){
+      if(state.productosCategory!=='all' && (p.category||'Otros')!==state.productosCategory) return false;
+      if(searchQ && (p.name||'').toLowerCase().indexOf(searchQ)===-1) return false;
+      return true;
+    });
+    if(!filtered.length){ h += '<div class="empty-state">'+icon('box')+'<p>No hay productos que coincidan.</p></div>'; return h; }
+
     var byCat = {};
     var order = [];
-    state.products.slice().sort(function(a,b){ return (a.name||'').localeCompare(b.name||''); }).forEach(function(p){
+    filtered.slice().sort(function(a,b){ return (a.name||'').localeCompare(b.name||''); }).forEach(function(p){
       var c = p.category || 'Otros';
       if(!byCat[c]){ byCat[c]=[]; order.push(c); }
       byCat[c].push(p);
@@ -1128,19 +1203,20 @@ var firebaseConfig = {
   /* ---------------- render: reportes ---------------- */
   function renderReportes(){
     if(!state.ordersLoaded) return '<div class="loading-block"><span class="spinner"></span> Cargando reportes…</div>';
-    var today = todayStr();
-    var todayOrders = state.orders.filter(function(o){ return dateStrOf(o.createdAt)===today && o.status!=='anulado'; });
-    var totalToday = todayOrders.reduce(function(s,o){ return s+(o.total||0); }, 0);
-    var avgToday = todayOrders.length ? totalToday/todayOrders.length : 0;
+    var range = reportPeriodRange(state.reportesPeriod);
+    var periodOrders = state.orders.filter(function(o){
+      var ds = dateStrOf(o.createdAt);
+      return ds && ds>=range.from && ds<=range.to && o.status!=='anulado';
+    });
+    var totalPeriod = periodOrders.reduce(function(s,o){ return s+(o.total||0); }, 0);
+    var avgPeriod = periodOrders.length ? totalPeriod/periodOrders.length : 0;
 
     var byPayment = {};
-    todayOrders.forEach(function(o){ var k=o.payment||'otro'; byPayment[k]=(byPayment[k]||0)+o.total; });
+    periodOrders.forEach(function(o){ var k=o.payment||'otro'; byPayment[k]=(byPayment[k]||0)+o.total; });
     var payMax = Math.max.apply(null, Object.keys(byPayment).map(function(k){return byPayment[k];}).concat([1]));
 
-    var cutoff = Date.now() - 30*24*60*60*1000;
-    var recent = state.orders.filter(function(o){ return o.status!=='anulado' && new Date(o.createdAt).getTime()>=cutoff; });
     var prodAgg = {};
-    recent.forEach(function(o){ (o.items||[]).forEach(function(it){
+    periodOrders.forEach(function(o){ (o.items||[]).forEach(function(it){
       if(!prodAgg[it.name]) prodAgg[it.name]={qty:0, revenue:0};
       prodAgg[it.name].qty += it.qty; prodAgg[it.name].revenue += it.qty*it.price;
     }); });
@@ -1148,21 +1224,29 @@ var firebaseConfig = {
       .sort(function(a,b){ return b.qty-a.qty; }).slice(0,5);
     var topMax = Math.max.apply(null, topProducts.map(function(p){return p.qty;}).concat([1]));
 
-    var h = '<div class="stat-row">'+
-      '<div class="stat-tile"><div class="stat-label">Ventas de hoy</div><div class="stat-value tnum">'+fmtCLP(totalToday)+'</div></div>'+
-      '<div class="stat-tile"><div class="stat-label">Pedidos de hoy</div><div class="stat-value tnum">'+todayOrders.length+'</div></div>'+
-      '<div class="stat-tile"><div class="stat-label">Ticket promedio</div><div class="stat-value tnum">'+fmtCLP(avgToday)+'</div></div>'+
+    var h = '<div class="chips">'+REPORT_PERIODS.map(function(p){
+      return '<button class="chip'+(state.reportesPeriod===p[0]?' active':'')+'" data-action="setReportesPeriod" data-period="'+p[0]+'">'+p[1]+'</button>';
+    }).join('')+'</div>';
+    if(state.reportesPeriod==='rango'){
+      h += '<div class="date-filter"><label style="margin:0">Desde</label><input type="date" id="rep-date-from" value="'+escapeHtml(state.reportesRangeFrom)+'">'+
+        '<label style="margin:0">Hasta</label><input type="date" id="rep-date-to" value="'+escapeHtml(state.reportesRangeTo)+'"></div>';
+    }
+
+    h += '<div class="stat-row">'+
+      '<div class="stat-tile"><div class="stat-label">Ventas del período</div><div class="stat-value tnum">'+fmtCLP(totalPeriod)+'</div></div>'+
+      '<div class="stat-tile"><div class="stat-label">Pedidos del período</div><div class="stat-value tnum">'+periodOrders.length+'</div></div>'+
+      '<div class="stat-tile"><div class="stat-label">Ticket promedio</div><div class="stat-value tnum">'+fmtCLP(avgPeriod)+'</div></div>'+
     '</div>';
 
-    h += '<div class="panel"><h3>Ventas por método de pago (hoy)</h3>';
-    if(!Object.keys(byPayment).length){ h += '<p style="color:var(--muted); font-size:13px; margin:0">Sin ventas registradas hoy.</p>'; }
+    h += '<div class="panel"><h3>Ventas por método de pago</h3>';
+    if(!Object.keys(byPayment).length){ h += '<p style="color:var(--muted); font-size:13px; margin:0">Sin ventas registradas en este período.</p>'; }
     else{ Object.keys(byPayment).forEach(function(k){
       h += '<div class="bar-row"><span class="bar-label">'+paymentLabel(k)+'</span><div class="bar-track"><div class="bar-fill" style="width:'+Math.max(4,100*byPayment[k]/payMax)+'%"></div></div><span class="bar-value tnum">'+fmtCLP(byPayment[k])+'</span></div>';
     }); }
     h += '</div>';
 
-    h += '<div class="panel"><h3>Productos más vendidos (últimos 30 días)</h3>';
-    if(!topProducts.length){ h += '<p style="color:var(--muted); font-size:13px; margin:0">Todavía no hay ventas suficientes.</p>'; }
+    h += '<div class="panel"><h3>Productos más vendidos</h3>';
+    if(!topProducts.length){ h += '<p style="color:var(--muted); font-size:13px; margin:0">Todavía no hay ventas suficientes en este período.</p>'; }
     else{ topProducts.forEach(function(p){
       h += '<div class="bar-row"><span class="bar-label">'+escapeHtml(p.name)+'</span><div class="bar-track"><div class="bar-fill" style="width:'+Math.max(4,100*p.qty/topMax)+'%"></div></div><span class="bar-value tnum">'+p.qty+' uds.</span></div>';
     }); }
@@ -1327,6 +1411,7 @@ var firebaseConfig = {
       case 'logout': logout(); break;
       case 'setTab': setTab(el.dataset.tab); break;
       case 'setCategory': setCategory(el.dataset.cat); break;
+      case 'setReportesPeriod': setReportesPeriod(el.dataset.period); break;
       case 'addToCart': addToCart(id); break;
       case 'cartInc': cartInc(id); break;
       case 'cartDec': cartDec(id); break;
@@ -1356,6 +1441,7 @@ var firebaseConfig = {
       case 'openMesaTable': openMesaTable(id); break;
       case 'backFromMesa': backFromMesa(); break;
       case 'setMesaCategory': setMesaCategory(el.dataset.cat); break;
+      case 'setProductosCategory': setProductosCategory(el.dataset.cat); break;
       case 'addToMesaCart': addToMesaCart(id); break;
       case 'mesaInc': mesaInc(id); break;
       case 'mesaDec': mesaDec(id); break;
@@ -1384,6 +1470,16 @@ var firebaseConfig = {
     if(e.target.id==='ventas-date'){ state.ventasDate = e.target.value; render(); }
     else if(e.target.id==='mesa-guests'){ setMesaGuests(e.target.value); }
     else if(e.target.id==='tip-custom-input'){ setTipCustomValue(e.target.value); render(); }
+    else if(e.target.id==='rep-date-from'){ state.reportesRangeFrom = e.target.value; render(); }
+    else if(e.target.id==='rep-date-to'){ state.reportesRangeTo = e.target.value; render(); }
+  });
+
+  // Live filtering as the person types (not just on blur/Enter like the inputs above),
+  // so setAppHtml's focus/cursor restoration (see render()) is what keeps this usable.
+  document.addEventListener('input', function(e){
+    if(e.target.id==='mostrador-search'){ state.mostradorSearch = e.target.value; render(); }
+    else if(e.target.id==='mesa-search'){ state.mesaSearch = e.target.value; render(); }
+    else if(e.target.id==='productos-search'){ state.productosSearch = e.target.value; render(); }
   });
 
   // Let the PIN screen be typed with the keyboard (laptop number row or numpad),
