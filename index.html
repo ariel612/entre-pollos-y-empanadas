@@ -259,7 +259,7 @@ html,body{height:auto !important; min-height:0 !important; overflow:visible !imp
 body>*:not(#app){display:none !important;}
 #app>*:not(#ticket-print-wrap){display:none !important;}
 #ticket-print-wrap{position:static !important; display:block !important; background:#fff !important; padding:0 !important; width:100% !important; height:auto !important;}
-#ticket-print-wrap .modal{position:static !important; max-width:72mm !important; width:72mm !important; margin:0 !important; padding:2mm !important; border:none !important; box-shadow:none !important; max-height:none !important; overflow:visible !important; font-family:'Courier New',monospace !important;}
+#ticket-print-wrap .modal{position:static !important; max-width:68mm !important; width:68mm !important; margin:0 !important; padding:2mm !important; border:none !important; box-shadow:none !important; max-height:none !important; overflow:visible !important; font-family:'Courier New',monospace !important;}
 #ticket-print-wrap *{color:#000 !important; background:#fff !important; border-color:#000 !important;}
 #ticket-print-wrap .modal-actions{display:none !important;}
 </style>
@@ -534,7 +534,7 @@ var firebaseConfig = {
       : deliveryId ? (activeDeliveryObj() ? activeDeliveryObj().items : [])
       : state.cart;
     if(!items.length) return;
-    state.modal = {type:'checkout', payment:'', mesaId: mesaId, deliveryId: deliveryId, tip:{kind:'none', value:0}};
+    state.modal = {type:'checkout', payment:'', mesaId: mesaId, deliveryId: deliveryId, tip:{kind:'none', value:0}, orderName:''};
     render();
   }
   function selectPayment(method){ if(state.modal) { state.modal.payment = method; render(); } }
@@ -590,6 +590,7 @@ var firebaseConfig = {
     };
     if(mesaObj){ order.mesa = mesaObj.name; if(mesaObj.guests) order.guests = mesaObj.guests; }
     if(deliveryObj){ order.type = 'delivery'; order.dlName = deliveryObj.client||''; order.dlPhone = deliveryObj.phone||''; order.dlAddr = deliveryObj.address||''; order.fee = fee; }
+    if(!mesaObj && !deliveryObj && state.modal.orderName && state.modal.orderName.trim()){ order.name = state.modal.orderName.trim(); }
     try{
       await state.db.collection('orders').add(order);
       if(mesaObj){
@@ -713,31 +714,15 @@ var firebaseConfig = {
   function reprintOrder(id){ var o = state.orders.find(function(x){ return x.id===id; }); if(!o) return; state.ticket = o; state.ticketIsReprint = true; render(); }
   function printTicket(){
     try{
-      var style = document.getElementById('ticket-print-style');
-      var wrap = document.getElementById('ticket-print-wrap');
       var dp = document.getElementById('dyn-page');
       if(!dp){ dp = document.createElement('style'); dp.id='dyn-page'; document.head.appendChild(dp); }
-      if(style && wrap){
-        var modalEl = wrap.querySelector('.modal');
-        style.media = 'all';
-        void modalEl.offsetHeight; // force a layout flush before measuring
-        var rect = modalEl.getBoundingClientRect();
-        var h = rect.height || modalEl.scrollHeight || 0;
-        style.media = 'print';
-        var mm;
-        if(h > 0){
-          // Real measurement: size the page to the actual ticket height plus a
-          // small margin, floored just above the 80mm width so it can never
-          // flip into landscape — but no higher, so short tickets don't print
-          // a lot of blank paper after the text.
-          mm = Math.max(82, Math.ceil(h*25.4/96) + 6);
-        } else {
-          // Measurement failed entirely (h===0): fall back to a generous fixed
-          // height so nothing gets cut off, rather than guessing low.
-          mm = 200;
-        }
-        dp.textContent = '@page{size:80mm '+mm+'mm; margin:0}';
-      }
+      // Always request the printer's longest "continuous roll" page size
+      // (most 80mm thermal POS drivers expose a fixed list like 210/297/3276mm).
+      // Requesting the max every time makes the browser auto-select that same
+      // preset on every print, so the person never has to reopen "Tamaño del
+      // papel" and pick it by hand — the printer's own driver cuts the paper
+      // right after the real ticket content, not at the full 3276mm.
+      dp.textContent = '@page{size:80mm 3276mm; margin:0}';
     }catch(e){}
     window.print();
   }
@@ -1201,7 +1186,7 @@ var firebaseConfig = {
       var voided = o.status==='anulado';
       h += '<div class="data-row'+(voided?' inactive':'')+'">'+
         '<div class="data-row-main"><div class="data-row-title"><span class="tnum">#'+o.number+'</span> · '+fmtTime(o.createdAt)+' · <span class="badge badge-'+(voided?'anulado':'completado')+'">'+(voided?'Anulado':'Completado')+'</span></div>'+
-        '<div class="data-row-sub">'+(o.items||[]).length+' ítem'+(((o.items||[]).length===1)?'':'s')+' · '+paymentLabel(o.payment)+(o.type==='delivery'?' · Delivery: '+escapeHtml(o.dlName||''):(o.mesa?' · '+escapeHtml(o.mesa):''))+' · '+escapeHtml(o.createdBy||'')+'</div></div>'+
+        '<div class="data-row-sub">'+(o.items||[]).length+' ítem'+(((o.items||[]).length===1)?'':'s')+' · '+paymentLabel(o.payment)+(o.type==='delivery'?' · Delivery: '+escapeHtml(o.dlName||''):(o.mesa?' · '+escapeHtml(o.mesa):(o.name?' · '+escapeHtml(o.name):'')))+' · '+escapeHtml(o.createdBy||'')+'</div></div>'+
         '<div class="data-row-actions"><span class="tnum" style="font-weight:700; margin-right:4px">'+fmtCLP(o.total)+'</span>'+
         (!voided ? '<button class="btn-icon" data-action="reprintOrder" data-id="'+o.id+'" aria-label="Reimprimir">'+icon('receipt','icon-sm')+'</button>' : '')+
         (!voided && isAdmin() ? '<button class="btn-icon" data-action="confirmVoidOrder" data-id="'+o.id+'">'+icon('trash','icon-sm')+'</button>' : '')+
@@ -1298,6 +1283,9 @@ var firebaseConfig = {
       body = '<h2>Cobrar pedido</h2>'+
         '<div class="checkout-total"><span class="amount tnum">'+fmtCLP(showTip?grandTotal():modalTotal())+'</span><span class="label">Total a cobrar'+(extras.length ? ' (incluye '+extras.join(' + ')+')' : '')+'</span></div>'+
         (state.modalError ? '<div class="modal-error">'+escapeHtml(state.modalError)+'</div>' : '');
+      if(!isMesaCheckout && !isDeliveryCheckout){
+        body += '<div class="field"><label>Nombre del pedido (opcional)</label><input id="checkout-order-name" value="'+escapeHtml(m.orderName||'')+'" placeholder="Ej: Juan, Para llevar…" autocomplete="off"></div>';
+      }
       if(showTip){
         body += '<div class="tip-label">Propina (opcional)</div>'+
           '<div class="pay-methods tip-methods">'+
@@ -1398,7 +1386,7 @@ var firebaseConfig = {
     var feeRow = o.fee ? '<div class="ticket-item-row"><span class="ti-name">Envío</span><span class="tnum">'+fmtCLP(o.fee)+'</span></div>' : '';
     var tipRow = o.tip ? '<div class="ticket-item-row"><span class="ti-name">Propina</span><span class="tnum">'+fmtCLP(o.tip)+'</span></div>' : '';
     var dlBlock = o.type==='delivery' ? '<div class="ticket-meta" style="margin:-6px 0 12px">'+escapeHtml(o.dlAddr||'')+(o.dlPhone?' · '+escapeHtml(o.dlPhone):'')+'</div>' : '';
-    var metaPrefix = o.mesa ? (escapeHtml(o.mesa)+(o.guests?' · '+o.guests+' comensales':'')+' · ') : (o.type==='delivery' ? ('Delivery: '+escapeHtml(o.dlName||'')+' · ') : '');
+    var metaPrefix = o.mesa ? (escapeHtml(o.mesa)+(o.guests?' · '+o.guests+' comensales':'')+' · ') : (o.type==='delivery' ? ('Delivery: '+escapeHtml(o.dlName||'')+' · ') : (o.name ? (escapeHtml(o.name)+' · ') : ''));
     return '<div class="modal-backdrop" id="ticket-print-wrap"><div class="modal ticket">'+
       '<div class="ticket-head"><div class="brand-name" style="font-size:16px">'+escapeHtml(state.settings.businessName)+'</div>'+
       '<div class="tnum-badge">Pedido #'+o.number+'</div></div>'+
@@ -1480,6 +1468,7 @@ var firebaseConfig = {
     if(e.target.id==='ventas-date'){ state.ventasDate = e.target.value; render(); }
     else if(e.target.id==='mesa-guests'){ setMesaGuests(e.target.value); }
     else if(e.target.id==='tip-custom-input'){ setTipCustomValue(e.target.value); render(); }
+    else if(e.target.id==='checkout-order-name'){ if(state.modal){ state.modal.orderName = e.target.value; } }
     else if(e.target.id==='rep-date-from'){ state.reportesRangeFrom = e.target.value; render(); }
     else if(e.target.id==='rep-date-to'){ state.reportesRangeTo = e.target.value; render(); }
   });
