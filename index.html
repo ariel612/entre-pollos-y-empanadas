@@ -724,9 +724,18 @@ var firebaseConfig = {
         var rect = modalEl.getBoundingClientRect();
         var h = rect.height || modalEl.scrollHeight || 0;
         style.media = 'print';
-        // Floor kept well above the 80mm width so a failed/short measurement
-        // (h===0) can never flip the page into landscape.
-        var mm = Math.max(120, Math.ceil(h*25.4/96) + 10);
+        var mm;
+        if(h > 0){
+          // Real measurement: size the page to the actual ticket height plus a
+          // small margin, floored just above the 80mm width so it can never
+          // flip into landscape — but no higher, so short tickets don't print
+          // a lot of blank paper after the text.
+          mm = Math.max(82, Math.ceil(h*25.4/96) + 6);
+        } else {
+          // Measurement failed entirely (h===0): fall back to a generous fixed
+          // height so nothing gets cut off, rather than guessing low.
+          mm = 200;
+        }
         dp.textContent = '@page{size:80mm '+mm+'mm; margin:0}';
       }
     }catch(e){}
