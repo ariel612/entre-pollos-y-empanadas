@@ -256,7 +256,8 @@ label{font-size:13px; color:var(--fg-dim); display:block; margin-bottom:5px; fon
 <style id="ticket-print-style" media="print">
 *{-webkit-print-color-adjust:exact !important; print-color-adjust:exact !important;}
 html,body{height:auto !important; min-height:0 !important; overflow:visible !important; margin:0 !important; padding:0 !important; background:#fff !important;}
-body>*:not(#ticket-print-wrap){display:none !important;}
+body>*:not(#app){display:none !important;}
+#app>*:not(#ticket-print-wrap){display:none !important;}
 #ticket-print-wrap{position:static !important; display:block !important; background:#fff !important; padding:0 !important; width:100% !important; height:auto !important;}
 #ticket-print-wrap .modal{position:static !important; max-width:72mm !important; width:72mm !important; margin:0 !important; padding:2mm !important; border:none !important; box-shadow:none !important; max-height:none !important; overflow:visible !important; font-family:'Courier New',monospace !important;}
 #ticket-print-wrap *{color:#000 !important; background:#fff !important; border-color:#000 !important;}
