@@ -271,6 +271,7 @@ body>*:not(#app){display:none !important;}
 <!-- Firebase (compat SDK: same collection()/doc()/onSnapshot() shape used below) -->
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.2/firebase-auth-compat.js"></script>
 
 <script>
 // ======================================================================
@@ -323,6 +324,8 @@ var firebaseConfig = {
     orders: [], ordersLoaded:false,
     users: [], usersLoaded:false,
     currentUser: null,
+    authUser: undefined,        // undefined=checking, null=device not signed in, object=signed in
+    deviceLoginError:'', deviceLoginBusy:false,
     pinBuffer:'', pinError:false,
     activeTab:'mostrador',
     activeCategory:'all',
@@ -416,6 +419,26 @@ var firebaseConfig = {
     state.db = db;
     render();
 
+    // Firestore rules only allow the local's account, so the device signs in
+    // once (session is remembered) before any data is read.
+    firebase.auth().onAuthStateChanged(function(user){
+      if(user){ state.authUser = user; startListeners(); }
+      else { state.authUser = null; stopListeners(); state.currentUser = null; }
+      render();
+    });
+  }
+
+  function stopListeners(){
+    Object.keys(unsub).forEach(function(k){ try{ unsub[k](); }catch(e){} });
+    unsub = {};
+    state.productsLoaded = state.ordersLoaded = state.usersLoaded = state.settingsLoaded = state.mesasLoaded = state.deliveriesLoaded = false;
+    state.mesasBootstrapped = false;
+  }
+
+  function startListeners(){
+    var db = state.db;
+    stopListeners();
+
     unsub.products = db.collection('products').onSnapshot(function(snap){
       state.products = snap.docs.map(function(d){ return Object.assign({id:d.id}, d.data()); });
       state.productsLoaded = true; render();
@@ -497,6 +520,27 @@ var firebaseConfig = {
     state.pinError = true;
     render();
     setTimeout(function(){ state.pinBuffer=''; state.pinError=false; render(); }, 650);
+  }
+
+  async function deviceLogin(form){
+    var email = form.email.value.trim(), pass = form.password.value;
+    if(!email || !pass){ state.deviceLoginError = 'Ingresa correo y contraseña.'; render(); return; }
+    state.deviceLoginBusy = true; state.deviceLoginError = ''; render();
+    try{
+      await firebase.auth().setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+      await firebase.auth().signInWithEmailAndPassword(email, pass);
+    }catch(e){
+      state.deviceLoginError = 'Correo o contraseña incorrectos.';
+    }
+    state.deviceLoginBusy = false; render();
+  }
+  function deviceLogout(){
+    state.confirmBox = null;
+    firebase.auth().signOut().catch(function(){});
+  }
+  function askDeviceLogout(){
+    state.confirmBox = {text:'¿Desvincular este equipo? Habrá que volver a ingresar el correo y la contraseña del local.', action:deviceLogout, label:'Desvincular'};
+    render();
   }
 
   function logout(){ state.currentUser=null; state.cart=[]; state.cartExpanded=false; state.activeTab='mostrador'; render(); }
@@ -837,8 +881,16 @@ var firebaseConfig = {
       setAppHtml(fullscreenMsg(icon('receipt'), state.settings.businessName, 'Cargando…'));
       return;
     }
+    if(state.authUser===undefined){
+      setAppHtml(fullscreenMsg(icon('receipt'), state.settings.businessName, 'Cargando…'));
+      return;
+    }
+    if(!state.authUser){
+      setAppHtml(renderDeviceLogin());
+      return;
+    }
     if(!state.currentUser){
-      setAppHtml(renderLogin());
+      setAppHtml(renderLogin() + (state.confirmBox ? renderConfirm() : ''));
       return;
     }
     var visibleTabs = TABS.filter(function(t){ return t.roles.indexOf(state.currentUser.role)>-1; });
@@ -885,6 +937,22 @@ var firebaseConfig = {
       '</div></div>';
   }
 
+  /* ---------------- render: device login (Firebase Auth) ---------------- */
+  function renderDeviceLogin(){
+    return '<div class="login-wrap"><div class="login-card">'+
+      '<img class="logo-login" src="logo.jpg" alt="'+escapeHtml(state.settings.businessName)+'">'+
+      '<span class="brand-name">'+escapeHtml(state.settings.businessName)+'</span>'+
+      '<p class="brand-sub">Activar este equipo</p>'+
+      '<form id="device-login-form" style="text-align:left">'+
+        (state.deviceLoginError ? '<div class="modal-error">'+escapeHtml(state.deviceLoginError)+'</div>' : '')+
+        '<div class="field"><label>Correo del local</label><input name="email" type="email" autocomplete="username" required></div>'+
+        '<div class="field"><label>Contraseña</label><input name="password" type="password" autocomplete="current-password" required></div>'+
+        '<button class="btn btn-primary" type="submit" style="width:100%"'+(state.deviceLoginBusy?' disabled':'')+'>'+(state.deviceLoginBusy?'Ingresando…':'Ingresar')+'</button>'+
+      '</form>'+
+      '<p class="login-hint">Se pide una sola vez en cada equipo.</p>'+
+      '</div></div>';
+  }
+
   /* ---------------- render: login ---------------- */
   function renderLogin(){
     var dots='';
@@ -905,6 +973,7 @@ var firebaseConfig = {
       '<div class="pin-dots'+(state.pinError?' error':'')+'">'+dots+'</div>'+
       pad+
       '<p class="login-hint">'+escapeHtml(state.pinError?'PIN incorrecto':hint)+'</p>'+
+      '<button class="btn btn-secondary" data-action="askDeviceLogout" style="margin-top:18px; font-size:12px">Desvincular equipo</button>'+
       '</div></div>';
   }
 
@@ -1371,7 +1440,7 @@ var firebaseConfig = {
   function renderConfirm(){
     var c = state.confirmBox;
     var actions = c.action
-      ? '<button class="btn btn-secondary" data-action="closeConfirm">Cancelar</button><button class="btn btn-danger" data-action="runConfirm">Eliminar</button>'
+      ? '<button class="btn btn-secondary" data-action="closeConfirm">Cancelar</button><button class="btn btn-danger" data-action="runConfirm">'+escapeHtml(c.label||'Eliminar')+'</button>'
       : '<button class="btn btn-primary btn-block" data-action="closeConfirm">Entendido</button>';
     return '<div class="modal-backdrop" data-action="backdropCloseConfirm"><div class="modal" style="max-width:360px">'+
       '<p class="confirm-text">'+escapeHtml(c.text)+'</p><div class="modal-actions">'+actions+'</div></div></div>';
@@ -1407,6 +1476,7 @@ var firebaseConfig = {
     switch(action){
       case 'pinKey': pinKey(el.dataset.key); break;
       case 'logout': logout(); break;
+      case 'askDeviceLogout': askDeviceLogout(); break;
       case 'setTab': setTab(el.dataset.tab); break;
       case 'setCategory': setCategory(el.dataset.cat); break;
       case 'setReportesPeriod': setReportesPeriod(el.dataset.period); break;
@@ -1484,7 +1554,7 @@ var firebaseConfig = {
   // Let the PIN screen be typed with the keyboard (laptop number row or numpad),
   // not just tapped on screen.
   document.addEventListener('keydown', function(e){
-    if(state.currentUser) return;
+    if(state.currentUser || !state.authUser) return;
     if(e.target && (e.target.tagName==='INPUT' || e.target.tagName==='SELECT' || e.target.tagName==='TEXTAREA')) return;
     var key = e.key;
     if(/^[0-9]$/.test(key)){ e.preventDefault(); pinKey(key); }
@@ -1493,7 +1563,8 @@ var firebaseConfig = {
   });
 
   document.addEventListener('submit', function(e){
-    if(e.target.id==='product-form'){ e.preventDefault(); saveProduct(e.target); }
+    if(e.target.id==='device-login-form'){ e.preventDefault(); deviceLogin(e.target); }
+    else if(e.target.id==='product-form'){ e.preventDefault(); saveProduct(e.target); }
     else if(e.target.id==='user-form'){ e.preventDefault(); saveUser(e.target); }
     else if(e.target.id==='business-form'){ e.preventDefault(); saveBusiness(e.target); }
     else if(e.target.id==='delivery-form'){ e.preventDefault(); createDelivery(e.target); }

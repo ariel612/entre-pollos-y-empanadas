@@ -1,13 +1,14 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Abierto a lectura/escritura: la app no usa Firebase Authentication,
-    // el control de acceso es el PIN dentro de la propia app (nivel
-    // "aplicación"), igual que un POS de mostrador típico. Cualquiera que
-    // tenga la URL del sitio puede usarlo; nadie que no la tenga puede
-    // llegar a estos datos sin conocer también las claves del proyecto.
+    // Solo la cuenta del local (admin@entrepollos.cl, creada en Firebase
+    // Authentication) puede leer y escribir. Cada equipo inicia sesión una
+    // vez con esa cuenta; después el PIN elige al cajero dentro de la app.
+    // Las claves de firebaseConfig en index.html son públicas por diseño:
+    // la protección real está en esta regla.
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if request.auth != null
+                         && request.auth.uid == "vAdoxaEXUUbvyCl564gfYy0BkjA3";
     }
   }
 }
