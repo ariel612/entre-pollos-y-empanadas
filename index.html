@@ -493,7 +493,7 @@ var firebaseConfig = {
       // give the listener a brief moment to answer before bootstrapping
       await new Promise(function(r){ setTimeout(r, 500); });
     }
-    var match = state.users.find(function(u){ return u.pin===pin; });
+    var match = state.users.find(function(u){ return String(u.pin==null?'':u.pin).trim().padStart(4,'0')===pin; });
     if(match){
       state.currentUser = {id:match.id, name:match.name, role:match.role};
       state.pinBuffer=''; state.pinError=false;
